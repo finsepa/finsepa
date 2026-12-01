@@ -39,11 +39,9 @@ type Props = {
   selectionChangeAbs?: number | null;
   selectionChangePct?: number | null;
   chartLoading: boolean;
-  /** No chart points for the selected range — hides timestamp line. */
+  /** No chart points for the selected range — hides change row skeleton. */
   chartEmpty?: boolean;
-  /** Preformatted timestamp under price (includes ", USD"); from chart data. */
   priceTimestampLabel?: string | null;
-  /** Mobile chart scrub: date string for the period badge (matches chart bottom label). */
   scrubPeriodLabel?: string | null;
   /** Reserved for future chart emphasis (crosshair no longer drives header price). */
   chartHovering?: boolean;
@@ -238,6 +236,8 @@ export function StockHeader({
   const desktopPeriodLabel = periodLabelOverride ?? periodLabel;
   const mobilePeriodLabel =
     chartHovering && scrubPeriodLabel?.trim() ? scrubPeriodLabel.trim() : desktopPeriodLabel;
+  const dateLineLabel = priceTimestampLabel?.trim() || desktopPeriodLabel;
+  const mobileDateLineLabel = priceTimestampLabel?.trim() || mobilePeriodLabel;
 
   const showPeriodChange = headerChartMetric !== "return" || hasSelectionSecondary;
 
@@ -277,7 +277,9 @@ export function StockHeader({
           <span className={periodChangeClass}>{periodChangeAbsText}</span>
         )}
         {movementRangeBadge && !hasSelectionSecondary ? (
-          <span className={periodLabelClass}>{movementRangeBadge}</span>
+          <span className={periodLabelClass} suppressHydrationWarning>
+            {movementRangeBadge}
+          </span>
         ) : null}
       </span>
     )
@@ -304,11 +306,12 @@ export function StockHeader({
         </div>
       );
     }
+    if (!periodText.trim()) return null;
     return <p className={periodLabelClass}>{periodText}</p>;
   };
 
-  const periodMetaRow = buildPeriodMetaRow(desktopPeriodLabel);
-  const mobilePeriodMetaRow = buildPeriodMetaRow(mobilePeriodLabel);
+  const periodMetaRow = buildPeriodMetaRow(dateLineLabel);
+  const mobilePeriodMetaRow = buildPeriodMetaRow(mobileDateLineLabel);
 
   const showExtendedHoursColumn =
     showExtendedHours && headerChartMetric === "price" && (extendedHoursLoading || extendedHours != null);

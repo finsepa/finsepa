@@ -1869,3 +1869,58 @@ body {
     mask-image: none;
   }
 }
+
+/**
+ * Live chart tip pulse (Public.com-style): solid disc + two staggered expanding rings.
+ * Color via `color` / `currentColor` on the element.
+ */
+@keyframes fs-live-tip-pulse {
+  0% {
+    opacity: 0.35;
+    border-width: 1px;
+    transform: scale(1);
+  }
+  60% {
+    opacity: 0.2;
+    border-width: 0.5px;
+    transform: scale(2.15);
+  }
+  100% {
+    opacity: 0;
+    border-width: 0.5px;
+    transform: scale(2.15);
+  }
+}
+
+.fs-live-tip-pulse {
+  position: relative;
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  overflow: visible;
+}
+
+.fs-live-tip-pulse::before,
+.fs-live-tip-pulse::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 9999px;
+  border: 1px solid currentColor;
+  animation: fs-live-tip-pulse 2.4s ease-out infinite;
+  pointer-events: none;
+}
+
+.fs-live-tip-pulse::after {
+  animation-delay: 1.2s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fs-live-tip-pulse::before,
+  .fs-live-tip-pulse::after {
+    animation: none;
+    opacity: 0;
+  }
+}

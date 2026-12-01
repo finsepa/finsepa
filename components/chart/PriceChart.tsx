@@ -129,10 +129,9 @@ import {
   STOCK_1D_LIVE_SESSION_TZ,
 } from "@/lib/chart/stock-1d-live-session-chart";
 import {
+  isStock1DMultiSessionShowingCompletedDay,
   mergeLiveSpotIntoMultiSessionPoints,
   resolveStock1DSessionPhaseForHover,
-  stock1DSessionPhaseHoverDotClass,
-  stock1DSessionPhaseHoverDotColor,
   stock1DSessionPhaseHoverLabel,
   usesStock1DMultiSessionChart,
 } from "@/lib/market/stock-1d-multi-session";
@@ -423,6 +422,8 @@ export type ChartDisplayState = {
   priceTimestampLabel: string | null;
   /** Mobile chart scrub: bottom-axis date string for the header period badge. */
   scrubPeriodLabel: string | null;
+  /** Pre-market / Market open / After-hours for the hovered (or tip) bar. */
+  sessionPhaseLabel: string | null;
 };
 
 export type HoldingsTradeMarker = { date: string; side: "buy" | "sell" };
@@ -831,11 +832,11 @@ function isTouchLikeChartDevice(): boolean {
 type OverviewHoverUi = {
   point: { x: number; y: number };
   price: number;
+  timeUnix: number;
+  sessionPhaseLabel: string | null;
   axisLabel: {
     leftPx: number;
     label: string;
-    sublabel?: string | null;
-    sessionPhase?: Stock1DSessionPhase | null;
   };
 };
 
@@ -846,10 +847,10 @@ function overviewHoverUiEqual(a: OverviewHoverUi | null, b: OverviewHoverUi | nu
     a.point.x === b.point.x &&
     a.point.y === b.point.y &&
     a.price === b.price &&
+    a.timeUnix === b.timeUnix &&
+    (a.sessionPhaseLabel ?? null) === (b.sessionPhaseLabel ?? null) &&
     a.axisLabel.leftPx === b.axisLabel.leftPx &&
-    a.axisLabel.label === b.axisLabel.label &&
-    (a.axisLabel.sublabel ?? null) === (b.axisLabel.sublabel ?? null) &&
-    (a.axisLabel.sessionPhase ?? null) === (b.axisLabel.sessionPhase ?? null)
+    a.axisLabel.label === b.axisLabel.label
   );
 }
 
@@ -1487,6 +1488,12 @@ export function PriceChart({
   const [overviewHover, setOverviewHover] = useState<OverviewHoverUi | null>(null);
   const overviewHoverDraftRef = useRef<OverviewHoverUi | null>(null);
   const overviewHoverRafRef = useRef(0);
+  /** Public-style live tip pulse at the last 1D bar (forming session only). */
+  const [liveTipPulse, setLiveTipPulse] = useState<{
+    left: number;
+    top: number;
+    color: string;
+  } | null>(null);
   /** Mobile overview scrub: drives header price via `crosshairForHeader` (no in-chart tooltip). */
   const [mobileOverviewHeaderCrosshair, setMobileOverviewHeaderCrosshair] = useState<{
     price: number;
@@ -2029,7 +2036,7 @@ export function PriceChart({
     );
   }, [overviewBottomAxisMode, useCustomBottomAxis, holdingsStyle, points, containerWidth, loading, periodAxisSyncOptions]);
 
-  // Holdings charts never drive the page header. Mobile overview scrub updates the header price.
+  // Holdings never drive the header. Mobile overview scrub updates header price; desktop keeps tip.
   const crosshairForHeader = useMemo(():
     | { price: number; timeUnix: number; periodLabel?: string | null }
     | null => {
@@ -2105,6 +2112,7 @@ export function PriceChart({
       periodLabelOverride: metrics.periodLabelOverride,
       priceTimestampLabel,
       scrubPeriodLabel: metrics.scrubPeriodLabel,
+      sessionPhaseLabel: metrics.sessionPhaseLabel,
     });
   }, [loading, chartPoints.length, metrics, onDisplayChange, kind, dataTimeZoneHint]);
 
@@ -2480,12 +2488,14 @@ export function PriceChart({
         }
       }
       const timeUnix = chartPointDisplayUnix(nearBar, overviewBottomAxisModeRef.current);
-      const periodLabel = overviewCrosshairLabelByBarTimeRef.current?.get(nearBar.time)?.trim() || null;
+      const phase = stock1DMultiSessionRef.current
+        ? resolveStock1DSessionPhaseForHover(nearBar)
+        : null;
       if (isFiniteNumber(nearBar.value) && isFiniteNumber(timeUnix)) {
         setMobileOverviewHeaderCrosshairRef.current({
           price: nearBar.value,
           timeUnix,
-          periodLabel,
+          periodLabel: stock1DSessionPhaseHoverLabel(phase),
         });
       }
     };
@@ -2607,12 +2617,13 @@ export function PriceChart({
         stock1DMultiSessionRef.current,
       );
       const label = overviewCrosshairLabelByBarTimeRef.current?.get(nearBar.time) ?? "";
-      const sublabel = stock1DSessionPhaseHoverLabel(sessionPhase);
       const tipX = xCoord != null && Number.isFinite(xCoord) ? Number(xCoord) : pointer.x;
       overviewHoverDraftRef.current = {
         point: { x: tipX, y: pointer.y },
         price: nearBar.value,
-        axisLabel: { leftPx, label, sublabel, sessionPhase },
+        timeUnix: nearBar.time,
+        sessionPhaseLabel: stock1DSessionPhaseHoverLabel(sessionPhase),
+        axisLabel: { leftPx, label },
       };
       scheduleOverviewHoverFlush();
     };
@@ -2791,6 +2802,8 @@ export function PriceChart({
       setQuarterBandLayouts((prev) => (quarterBandLayoutsEqual(prev, layouts) ? prev : layouts));
     };
     syncRangePriceBadgesRef.current = () => {
+      const clearLiveTipPulse = () =>
+        setLiveTipPulse((prev) => (prev == null ? prev : null));
       if (hideMobileYAxisLabelsRef.current && crosshairHoveredRef.current) {
         return;
       }
@@ -2801,12 +2814,14 @@ export function PriceChart({
         commitRangePriceBadge(setRangeOpenBadge, null);
         commitRangePriceBadge(setRangeHighBadge, null);
         commitRangePriceBadge(setRangePriorCloseBadge, null);
+        clearLiveTipPulse();
         return;
       }
       if (holdingsStyleRef.current) {
         commitRangePriceBadge(setRangeOpenBadge, null);
         commitRangePriceBadge(setRangeHighBadge, null);
         commitRangePriceBadge(setRangePriorCloseBadge, null);
+        clearLiveTipPulse();
         return;
       }
       const chart = chartRef.current;
@@ -2815,6 +2830,7 @@ export function PriceChart({
         commitRangePriceBadge(setRangeOpenBadge, null);
         commitRangePriceBadge(setRangeHighBadge, null);
         commitRangePriceBadge(setRangePriorCloseBadge, null);
+        clearLiveTipPulse();
         return;
       }
       const pts = pointsRef.current.filter((p) => isFiniteNumber(p.time) && isFiniteNumber(p.value));
@@ -2823,6 +2839,7 @@ export function PriceChart({
         commitRangePriceBadge(setRangeOpenBadge, null);
         commitRangePriceBadge(setRangeHighBadge, null);
         commitRangePriceBadge(setRangePriorCloseBadge, null);
+        clearLiveTipPulse();
         return;
       }
       const plotWidth = containerRef.current?.clientWidth ?? chart.paneSize(0).width;
@@ -2901,6 +2918,81 @@ export function PriceChart({
         commitRangePriceBadge(setRangePriorCloseBadge, null);
       }
 
+      // Live tip pulse (Public-style) at the last forming-session bar.
+      const canPulse =
+        !holdingsStyleRef.current &&
+        !screenshotPreviewModeRef.current &&
+        kindRef.current === "stock" &&
+        rangeRef.current === "1D" &&
+        metric === "price" &&
+        (stock1DLiveSessionRef.current || stock1DMultiSessionRef.current) &&
+        !(
+          stock1DMultiSessionRef.current &&
+          isStock1DMultiSessionShowingCompletedDay(new Date())
+        ) &&
+        !(
+          stock1DLiveSessionRef.current &&
+          !stock1DMultiSessionRef.current &&
+          !stock1DUsesLiveSessionClock(new Date())
+        );
+      if (!canPulse) {
+        clearLiveTipPulse();
+      } else {
+        const tipSeries = splitSeriesBundleRef.current?.tip ?? s;
+        const last = pts[pts.length - 1];
+        if (!tipSeries || !last) {
+          clearLiveTipPulse();
+        } else {
+          let tipX: number | null = chart.timeScale().timeToCoordinate(last.time as UTCTimestamp);
+          if (liveSessionPlot && isFiniteNumber(last.time)) {
+            const mapped = liveSessionPlot.multiSession
+              ? stock1DMultiSessionPlotLeftPx(
+                  chart,
+                  last.time,
+                  liveSessionPlot.sessionYmd,
+                  liveSessionPlot.timeZone,
+                )
+              : stock1DLiveSessionPlotLeftPx(
+                  chart,
+                  last.time,
+                  liveSessionPlot.sessionYmd,
+                  liveSessionPlot.timeZone,
+                );
+            if (mapped != null) tipX = mapped;
+          }
+          const tipY = tipSeries.priceToCoordinate(last.value);
+          if (
+            tipX == null ||
+            tipY == null ||
+            !Number.isFinite(tipX) ||
+            !Number.isFinite(tipY) ||
+            tipY < 2 ||
+            tipY > chart.paneSize(0).height
+          ) {
+            clearLiveTipPulse();
+          } else {
+            const base =
+              isFiniteNumber(priorClose) && priorClose > 0
+                ? priorClose
+                : first.value;
+            const color = resolveFsColor(last.value >= base ? "--fs-up" : "--fs-down");
+            const left = Math.round(tipX);
+            const top = Math.round(tipY);
+            setLiveTipPulse((prev) => {
+              if (
+                prev &&
+                Math.abs(prev.left - left) < 0.5 &&
+                Math.abs(prev.top - top) < 0.5 &&
+                prev.color === color
+              ) {
+                return prev;
+              }
+              return { left, top, color };
+            });
+          }
+        }
+      }
+
       syncLivePriceBadgeRef.current();
     };
     const syncBoundsLines = () => {
@@ -2968,9 +3060,14 @@ export function PriceChart({
               if (x != null && Number.isFinite(x)) {
                 const label = overviewCrosshairLabelByBarTimeRef.current?.get(near.time) ?? "";
                 const prev = overviewHoverDraftRef.current;
+                const phase = stock1DMultiSessionRef.current
+                  ? resolveStock1DSessionPhaseForHover(near)
+                  : null;
                 overviewHoverDraftRef.current = {
                   point: prev?.point ?? { x, y: 0 },
                   price: near.value,
+                  timeUnix: near.time,
+                  sessionPhaseLabel: stock1DSessionPhaseHoverLabel(phase),
                   axisLabel: { leftPx: x, label },
                 };
                 scheduleOverviewHoverFlush();
@@ -4229,19 +4326,18 @@ export function PriceChart({
       fx && series === "price"
         ? formatFxValue(hoverPrice)
         : kind === "stock" && series === "marketCap"
-        ? formatMarketCapAxis(hoverPrice)
-        : kind === "stock" && series === "return"
-          ? formatReturnAxis(hoverPrice)
-          : kind === "crypto"
-            ? formatCryptoUsd(hoverPrice)
-            : `$${formatStockPriceAxis(hoverPrice)}`;
+          ? formatMarketCapAxis(hoverPrice)
+          : kind === "stock" && series === "return"
+            ? formatReturnAxis(hoverPrice)
+            : kind === "crypto"
+              ? formatCryptoUsd(hoverPrice)
+              : `$${formatStockPriceAxis(hoverPrice)}`;
 
     if (series === "return") {
       return { valueLabel, changeLabel: null as string | null, changePct: null as number | null };
     }
 
     const openPoint = chartPoints.find((p) => isFiniteNumber(p.value));
-    // 1D (incl. multi-session): % vs prior close — same as dashed open / header “At close”.
     const open =
       range === "1D" && isFiniteNumber(previousCloseBaseline) && previousCloseBaseline > 0
         ? previousCloseBaseline
@@ -4279,11 +4375,12 @@ export function PriceChart({
   const showHoldingsActivityOverlay =
     holdingsStyle && (quarterBandLayouts.length > 0 || holdingsEarlierSummary != null);
 
+  /** Hover date on the bottom time legend (not the plot top). */
   const activeBottomAxisLabel = useMobileOverviewCrosshair
     ? null
     : holdingsStyle
       ? null
-      : (overviewHover?.axisLabel ?? null);
+      : (overviewHover?.axisLabel?.label ? overviewHover.axisLabel : null);
 
   const visiblePeriodAxisLabels = useMemo(() => {
     if (periodAxisLabels.length === 0) return [];
@@ -4321,8 +4418,6 @@ export function PriceChart({
 
   const activeBottomAxisAnchor = useMemo((): PeriodAxisLabelAnchor => {
     if (!activeBottomAxisLabel) return "center";
-    // Multi-session hover (date + session): always center under the crosshair.
-    if (activeBottomAxisLabel.sublabel) return "center";
     const isLeftmostTick =
       leftmostPeriodAxisLeftPx != null &&
       activeBottomAxisLabel.leftPx <= leftmostPeriodAxisLeftPx + 4;
@@ -4330,21 +4425,6 @@ export function PriceChart({
       isLeftmost: isLeftmostTick || activeBottomAxisLabel.leftPx <= 24,
     });
   }, [activeBottomAxisLabel, leftmostPeriodAxisLeftPx]);
-
-  const activeSessionPhase = activeBottomAxisLabel?.sessionPhase ?? null;
-  const activeSessionDotClass = stock1DSessionPhaseHoverDotClass(activeSessionPhase);
-  // Inline color so the pre/AH/open status dot never depends on Tailwind JIT / theme vars.
-  const activeSessionDotColor =
-    stock1DSessionPhaseHoverDotColor(activeSessionPhase) ??
-    (activeBottomAxisLabel?.sublabel === "Pre-market"
-      ? "#EA580C"
-      : activeBottomAxisLabel?.sublabel === "After-hours"
-        ? "#2563EB"
-        : activeBottomAxisLabel?.sublabel === "Market open"
-          ? "#16A34A"
-          : activeBottomAxisLabel?.sublabel === "Overnight"
-            ? "#71717A"
-            : null);
 
   return (
     <div
@@ -4466,6 +4546,20 @@ export function PriceChart({
               </div>
             ))
         : null}
+      {!holdingsStyle && liveTipPulse ? (
+        <div
+          className="pointer-events-none absolute z-[26]"
+          style={{
+            left: liveTipPulse.left,
+            top: liveTipPulse.top,
+            color: liveTipPulse.color,
+            transform: "translate(-50%, -50%)",
+          }}
+          aria-hidden
+        >
+          <span className="fs-live-tip-pulse" />
+        </div>
+      ) : null}
       {!holdingsStyle &&
       !screenshotPreviewMode &&
       !useMobileOverviewCrosshair &&
@@ -4562,7 +4656,7 @@ export function PriceChart({
           ) : activeBottomAxisLabel ? (
             <span
               className={cn(
-                "absolute top-1/2 inline-flex -translate-y-1/2 flex-col items-center gap-0.5 whitespace-nowrap text-center font-['Inter'] tabular-nums leading-none",
+                "absolute top-1/2 inline-block -translate-y-1/2 whitespace-nowrap font-['Inter'] text-[11px] font-medium tabular-nums leading-none text-fg sm:text-[12px]",
                 periodAxisLabelMaxWidthClass(activeBottomAxisAnchor),
                 periodAxisLabelTransformClass(activeBottomAxisAnchor),
               )}
@@ -4572,26 +4666,7 @@ export function PriceChart({
                 screenshotPreviewMode ? containerWidth : 0,
               )}
             >
-              <span className="text-[11px] font-medium text-fg sm:text-[12px]">
-                {activeBottomAxisLabel.label}
-              </span>
-              {activeBottomAxisLabel.sublabel ? (
-                <span className="inline-flex items-center justify-center gap-1.5 text-[10px] font-normal text-fg-muted sm:text-[11px]">
-                  {activeSessionDotColor ? (
-                    <span
-                      className="inline-block size-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: activeSessionDotColor }}
-                      aria-hidden
-                    />
-                  ) : activeSessionDotClass ? (
-                    <span
-                      className={cn("inline-block size-2.5 shrink-0 rounded-full", activeSessionDotClass)}
-                      aria-hidden
-                    />
-                  ) : null}
-                  {activeBottomAxisLabel.sublabel}
-                </span>
-              ) : null}
+              {activeBottomAxisLabel.label}
             </span>
           ) : (
             <>

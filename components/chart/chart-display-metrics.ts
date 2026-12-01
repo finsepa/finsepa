@@ -30,6 +30,8 @@ export type ChartHeaderMetrics = {
   displayTimeUnix: number | null;
   /** Mobile scrub: same copy as the chart bottom-axis label (e.g. `Dec 9, 2025 at 1:30 PM`). */
   scrubPeriodLabel: string | null;
+  /** Session badge while hovering (Pre-market / Market open / After-hours). */
+  sessionPhaseLabel: string | null;
 };
 
 /**
@@ -56,6 +58,7 @@ export function computeChartHeaderMetrics(
       periodLabelOverride: null,
       displayTimeUnix: null,
       scrubPeriodLabel: null,
+      sessionPhaseLabel: null,
     };
   }
 
@@ -80,6 +83,7 @@ export function computeChartHeaderMetrics(
       periodLabelOverride: null,
       displayTimeUnix: null,
       scrubPeriodLabel: null,
+      sessionPhaseLabel: null,
     };
   }
 
@@ -108,6 +112,7 @@ export function computeChartHeaderMetrics(
       periodLabelOverride: null,
       displayTimeUnix: isFiniteNumber(lastTime) ? lastTime : null,
       scrubPeriodLabel: null,
+      sessionPhaseLabel: null,
     };
   }
 
@@ -133,6 +138,7 @@ export function computeChartHeaderMetrics(
       periodLabelOverride: null,
       displayTimeUnix: crosshairForHeader.timeUnix,
       scrubPeriodLabel: scrubLabel,
+      sessionPhaseLabel: scrubLabel,
     };
   }
 
@@ -152,5 +158,6 @@ export function computeChartHeaderMetrics(
     periodLabelOverride: null,
     displayTimeUnix: isFiniteNumber(lastTime) ? lastTime : null,
     scrubPeriodLabel: null,
+    sessionPhaseLabel: null,
   };
 }

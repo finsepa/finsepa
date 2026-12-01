@@ -241,6 +241,66 @@ export function isStock1DMultiSessionShowingCompletedDay(now: Date = new Date())
 
 export type Stock1DMultiSessionBar = { time: number; value: number };
 
+/** 1m step grid for multi-session 1D (hover + flat line through quiet minutes). */
+export const STOCK_1D_MULTI_SESSION_BAR_INTERVAL_SEC = 60;
+
+/**
+ * Carry the last print across empty minutes so LineSeries stays horizontal (no diagonal chord)
+ * and every minute has a hoverable point. Quiet pre-market / thin AH often has no volume for
+ * many minutes — without this, charts jump between sparse Tiingo/Yahoo prints.
+ */
+export function forwardFillStock1DMultiSessionMinutes(
+  points: readonly StockChartPoint[],
+  opts?: { throughSec?: number; allowOvernight?: boolean },
+): StockChartPoint[] {
+  const valued = points
+    .filter(
+      (p) =>
+        typeof p.time === "number" &&
+        Number.isFinite(p.time) &&
+        Number.isFinite(p.value) &&
+        p.value > 0,
+    )
+    .sort((a, b) => a.time - b.time);
+  if (!valued.length) return [];
+
+  const interval = STOCK_1D_MULTI_SESSION_BAR_INTERVAL_SEC;
+  const allowOvernight =
+    opts?.allowOvernight ?? valued.some((p) => p.sessionPhase === "overnight");
+  const first = valued[0]!;
+  const lastSrc = valued[valued.length - 1]!;
+  const start = Math.floor(first.time / interval) * interval;
+  const endLimit =
+    opts?.throughSec != null ? Math.max(lastSrc.time, opts.throughSec) : lastSrc.time;
+  const end = Math.floor(endLimit / interval) * interval;
+
+  const out: StockChartPoint[] = [];
+  for (let bucketTime = start; bucketTime <= end; bucketTime += interval) {
+    const phase = classifyStock1DMultiSessionPhase(bucketTime);
+    if (!phase) continue;
+    if (phase === "overnight" && !allowOvernight) continue;
+
+    let value = first.value;
+    let template = first;
+    for (const p of valued) {
+      if (p.time <= bucketTime) {
+        value = p.value;
+        template = p;
+      } else {
+        break;
+      }
+    }
+    out.push({
+      time: bucketTime,
+      value,
+      sessionDate: template.sessionDate,
+      timeZone: template.timeZone,
+      sessionPhase: phase,
+    });
+  }
+  return out;
+}
+
 /**
  * Robinhood-style 1D for the display session day.
  * Pre + completed days → 4a–8p (line starts at the left; no empty overnight gutter).
@@ -287,7 +347,12 @@ export function buildStock1DMultiSessionPoints(
       sessionPhase: phase,
     });
   }
-  return out;
+  if (!out.length) return [];
+  const throughSec = showingCompletedDay ? end : Math.min(nowSec, end);
+  return forwardFillStock1DMultiSessionMinutes(out, {
+    throughSec,
+    allowOvernight: !fromPre && out.some((p) => p.sessionPhase === "overnight"),
+  });
 }
 
 export function stock1DMultiSessionWallClockBounds(
@@ -343,11 +408,14 @@ export function mergeLiveSpotIntoMultiSessionPoints(
   }
   const ymd = resolveStock1DMultiSessionYmd(points, now);
   const completed = isStock1DMultiSessionShowingCompletedDay(now);
+  const fromPre = stock1DMultiSessionAxisFromPre(now);
   const { start, end } = stock1DMultiSessionWallClockBounds(ymd, STOCK_DISPLAY_TZ, {
-    fromPreMarket: stock1DMultiSessionAxisFromPre(now),
+    fromPreMarket: fromPre,
     now,
   });
   const last = points[points.length - 1]!;
+  const allowOvernight =
+    !fromPre && points.some((p) => p.sessionPhase === "overnight");
 
   if (completed) {
     let tipSec = last.time;
@@ -368,7 +436,11 @@ export function mergeLiveSpotIntoMultiSessionPoints(
       timeZone: STOCK_DISPLAY_TZ,
       sessionPhase: phase,
     };
-    return [...points.filter((p) => p.time < tipSec), tip];
+    const merged = [...points.filter((p) => p.time < tipSec), tip];
+    return forwardFillStock1DMultiSessionMinutes(merged, {
+      throughSec: tipSec,
+      allowOvernight,
+    });
   }
 
   const nowSec = Math.min(Math.floor(now.getTime() / 1000), end);
@@ -381,9 +453,9 @@ export function mergeLiveSpotIntoMultiSessionPoints(
     sessionPhase: phase,
   };
   const withoutLastIfSameBucket = points.filter((p) => p.time < nowSec);
-  const prev = withoutLastIfSameBucket[withoutLastIfSameBucket.length - 1];
-  if (prev && nowSec - prev.time < 60 && Math.abs(prev.value - liveSpotUsd) < 1e-9) {
-    return [...withoutLastIfSameBucket.slice(0, -1), tip];
-  }
-  return [...withoutLastIfSameBucket, tip];
+  const merged = [...withoutLastIfSameBucket, tip];
+  return forwardFillStock1DMultiSessionMinutes(merged, {
+    throughSec: nowSec,
+    allowOvernight,
+  });
 }

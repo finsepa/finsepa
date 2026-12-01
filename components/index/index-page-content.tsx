@@ -39,6 +39,7 @@ const EMPTY_CHART_DISPLAY: ChartDisplayState = {
   periodLabelOverride: null,
   priceTimestampLabel: null,
   scrubPeriodLabel: null,
+  sessionPhaseLabel: null,
 };
 
 function IndexPageContentInner({

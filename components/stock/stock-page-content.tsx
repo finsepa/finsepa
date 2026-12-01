@@ -1,6 +1,16 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useTransition,
+  type ReactNode,
+} from "react";
 import type { CompanyPick } from "@/components/charting/company-picker";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter, type ReadonlyURLSearchParams } from "next/navigation";
@@ -68,7 +78,12 @@ import {
   OVERVIEW_PAGE_SECTIONS_STACK_CLASS,
 } from "@/components/design-system/card-surface-styles";
 import { priorSessionDayChangeFromPerformance } from "@/lib/market/prior-session-day-change";
-import { getUsEquityMarketSession, isUsEquityExtendedHoursHeaderEligible, lastUsRegularSessionCloseUnix } from "@/lib/market/us-equity-market-session";
+import {
+  getUsEquityMarketSession,
+  isUsEquityExtendedHoursHeaderEligible,
+  lastUsRegularSessionCloseUnix,
+  usEquityTodayRegularSessionComplete,
+} from "@/lib/market/us-equity-market-session";
 import {
   isUsEquityHeaderAtCloseMode,
   isUsEquityLiveRegularSession,
@@ -146,6 +161,7 @@ const EMPTY_CHART_DISPLAY: ChartDisplayState = {
   periodLabelOverride: null,
   priceTimestampLabel: null,
   scrubPeriodLabel: null,
+  sessionPhaseLabel: null,
 };
 
 function chartDisplayStateEqual(a: ChartDisplayState, b: ChartDisplayState): boolean {
@@ -161,7 +177,8 @@ function chartDisplayStateEqual(a: ChartDisplayState, b: ChartDisplayState): boo
     a.selectionActive === b.selectionActive &&
     a.periodLabelOverride === b.periodLabelOverride &&
     a.priceTimestampLabel === b.priceTimestampLabel &&
-    a.scrubPeriodLabel === b.scrubPeriodLabel
+    a.scrubPeriodLabel === b.scrubPeriodLabel &&
+    a.sessionPhaseLabel === b.sessionPhaseLabel
   );
 }
 
@@ -1275,18 +1292,30 @@ export function StockPageContent({
   const mobileChartScrubActive =
     isMobileViewport && overviewDrivesHeader && chartUi.isHovering && !chartUi.selectionActive;
 
+  // Wall-clock session labels differ SSR vs client (TZ / clock) — wait until hydrated.
+  const sessionBadgeHydrated = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+
   const headerMovementRangeBadge = useMemo(() => {
     if (!overviewDrivesHeader) return null;
     if (chartUi.selectionActive || chartUi.isHovering) return null;
     if (range !== "1D") return range;
-    return isUsEquityLiveRegularSession(new Date(), liveRegularSessionActive) ? "Today" : "At close";
+    if (!sessionBadgeHydrated) return null;
+    const wall = getUsEquityMarketSession(new Date());
+    if (wall === "pre") return "Pre-market";
+    if (wall === "regular") return "Market open";
+    if (wall === "post") return "After-hours";
+    return usEquityTodayRegularSessionComplete(new Date()) ? "At close" : "Overnight";
   }, [
     overviewDrivesHeader,
     chartUi.isHovering,
     chartUi.selectionActive,
-    liveRegularSessionActive,
     range,
     regularSessionClock,
+    sessionBadgeHydrated,
   ]);
 
   const liveRegularHeader = isUsEquityLiveRegularSession(new Date(), liveRegularSessionActive);
