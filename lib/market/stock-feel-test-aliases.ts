@@ -4,13 +4,14 @@
  * Examples:
  *   /stock/TSLA_YAHOO      → Yahoo tip + Robinhood-style 12a–8p multi-session 1D
  *   /stock/TSLA_MASSIVE    → Massive tip + same multi-session 1D
+ *   /stock/TSLA_TIINGO     → Tiingo 24x5 tip + Tiingo 1m multi-session 1D
  *   /stock/TSLA_WEBSOCKET  → EODHD WS tip + 12a–8p multi-session 1D (REST extended + WS RTH)
  *
  * Plain /stock/TSLA (and JPM) temporarily share the multi-session 1D overnight test.
- * Suffixes also work for JPM_YAHOO, etc.
+ * Suffixes also work for JPM_YAHOO, etc. `TINGO` is accepted as a typo alias for Tiingo.
  */
 
-export type StockFeelTestApproach = "yahoo" | "massive" | "websocket";
+export type StockFeelTestApproach = "yahoo" | "massive" | "tiingo" | "websocket";
 
 export type StockFeelTestAlias = {
   routeTicker: string;
@@ -31,6 +32,10 @@ const APPROACH_META: Record<
   massive: {
     label: "Massive / Robinhood-style",
     suffixes: ["MASSIVE", "RH", "ROBINHOOD"],
+  },
+  tiingo: {
+    label: "Tiingo 24x5",
+    suffixes: ["TIINGO", "TINGO"],
   },
   websocket: {
     label: "WebSocket + REST extended",

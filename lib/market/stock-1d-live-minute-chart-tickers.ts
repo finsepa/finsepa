@@ -1,8 +1,16 @@
+import { resolveLiveTipProvider } from "@/lib/market/live-tip-provider";
 import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
+import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
 import {
   getUsEquityMarketSession,
   usEquityTodayRegularSessionComplete,
 } from "@/lib/market/us-equity-market-session";
+
+/** When tip=tiingo owns mapped US equities, skip the EODHD WS minute-store pipeline. */
+function tipTiingoOwnsEquityLive(ticker: string): boolean {
+  if (resolveLiveTipProvider(ticker) !== "tiingo") return false;
+  return Boolean(tiingoSymbolForEquity(resolveStockDataTicker(ticker)));
+}
 
 /**
  * WebSocket / minute-store tickers — live 1m 1D charts. All others: last traded day @ 2m.
@@ -99,6 +107,7 @@ export function usesStock1DLiveWsMinutePipeline(
   ticker: string,
   now: Date = new Date(),
 ): boolean {
+  if (tipTiingoOwnsEquityLive(ticker)) return false;
   return isStock1DLiveMinuteChartTicker(ticker) && getUsEquityMarketSession(now) === "regular";
 }
 
@@ -107,6 +116,7 @@ export function usesStock1DLiveWsPostMarketPipeline(
   ticker: string,
   now: Date = new Date(),
 ): boolean {
+  if (tipTiingoOwnsEquityLive(ticker)) return false;
   return isStock1DLiveMinuteChartTicker(ticker) && getUsEquityMarketSession(now) === "post";
 }
 
@@ -118,6 +128,7 @@ export function usesStock1DLiveWsPostMarketChart(
   ticker: string,
   now: Date = new Date(),
 ): boolean {
+  if (tipTiingoOwnsEquityLive(ticker)) return false;
   if (!isStock1DLiveMinuteChartTicker(ticker)) return false;
   const session = getUsEquityMarketSession(now);
   if (session === "post") return true;

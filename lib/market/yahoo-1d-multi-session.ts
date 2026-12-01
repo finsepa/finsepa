@@ -16,9 +16,11 @@ import {
   type Stock1DMultiSessionBar,
 } from "@/lib/market/stock-1d-multi-session";
 import { getLiveEquity1dBars } from "@/lib/market/live-equity-tip-provider";
+import { resolveLiveTipProvider } from "@/lib/market/live-tip-provider";
 import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
 import { resolveStockDataTicker, stockFeelTestApproach } from "@/lib/market/stock-feel-test-aliases";
 import { fetchStockSessionMinuteBarsFromDb } from "@/lib/market/stock-session-minute-bar-store";
+import { usesTiingoLiveStockSpot } from "@/lib/market/tiingo-live-tickers";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import { usesYahooLiveIndexSpot } from "@/lib/market/yahoo-live-indices";
 import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
@@ -147,6 +149,7 @@ export { buildStock1DMultiSessionPoints } from "@/lib/market/stock-1d-multi-sess
 /**
  * Multi-session 1D points for feel-test / tip allowlists / plain TSLA·JPM overnight test.
  * - Yahoo + Massive aliases (or env tip allowlists) → Yahoo 1m includePrePost
+ * - Tiingo alias → Tiingo 1m afterHours bars
  * - WebSocket alias + plain multi-session underlyings → EODHD REST + WS RTH overlay
  */
 export async function loadStock1DMultiSessionChartPoints(
@@ -156,6 +159,13 @@ export async function loadStock1DMultiSessionChartPoints(
   if (!usesStock1DMultiSessionChart(ticker)) return [];
   const dataTicker = resolveStockDataTicker(ticker);
   const approach = stockFeelTestApproach(ticker);
+  const tipProvider = resolveLiveTipProvider(ticker);
+  if (approach === "tiingo" || tipProvider === "tiingo" || usesTiingoLiveStockSpot(ticker)) {
+    // Pass route ticker so feel-test suffix / provider routing stays intact.
+    const bars = await fetchYahoo1mPrePostBars(ticker);
+    return buildStock1DMultiSessionPoints(bars, now);
+  }
+  // Tiingo already returned above; remaining tip providers use Yahoo 1m (or WS path).
   const useYahooBars =
     approach === "yahoo" ||
     approach === "massive" ||
@@ -185,10 +195,19 @@ export async function loadStock1DMultiSessionChartPointsForLiveMinuteAllowlist(
   now: Date = new Date(),
 ): Promise<StockChartPoint[]> {
   const dataTicker = resolveStockDataTicker(ticker);
-  const yahoo = await fetchYahoo1mPrePostBars(dataTicker);
-  if (yahoo.length >= 2) {
-    const points = buildStock1DMultiSessionPoints(yahoo, now);
-    if (points.length >= 2) return points;
+  // Tip=tiingo routes through getLiveEquity1dBars → Tiingo 1m (no Yahoo chart HTTP).
+  if (resolveLiveTipProvider(ticker) === "tiingo" || usesTiingoLiveStockSpot(ticker)) {
+    const bars = await fetchYahoo1mPrePostBars(ticker);
+    if (bars.length >= 2) {
+      const points = buildStock1DMultiSessionPoints(bars, now);
+      if (points.length >= 2) return points;
+    }
+  } else {
+    const yahoo = await fetchYahoo1mPrePostBars(dataTicker);
+    if (yahoo.length >= 2) {
+      const points = buildStock1DMultiSessionPoints(yahoo, now);
+      if (points.length >= 2) return points;
+    }
   }
   const eodhd = await fetchEodhd1mMultiSessionBars(dataTicker, now);
   return buildStock1DMultiSessionPoints(eodhd, now);

@@ -1,11 +1,20 @@
 import "server-only";
 
+import { isYahooUpstreamEnabled } from "@/lib/market/provider-runtime-controls";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
+import { fetchYahooChartHttp } from "@/lib/market/yahoo-http";
+import {
+  yahooMetricsRecordFreshness,
+  yahooMetricsRecordKillSwitchSkip,
+} from "@/lib/market/yahoo-metrics";
+import { logYahooHttpEvent } from "@/lib/market/yahoo-structured-log";
 
 export type YahooChartLastQuote = {
   price: number;
   previousClose: number | null;
   quotedAtSec: number;
+  /** True when served from last-good after upstream failure / circuit. */
+  stale: boolean;
 };
 
 /** Pre / after-hours print from Yahoo chart (`includePrePost`). */
@@ -16,6 +25,7 @@ export type YahooChartExtendedHoursQuote = {
   /** Last regular-session print — post-market left-column close when present. */
   regularMarketPrice: number | null;
   previousClose: number | null;
+  stale: boolean;
 };
 
 type YahooChartJson = {
@@ -40,8 +50,6 @@ type YahooChartJson = {
     error?: unknown;
   };
 };
-
-const FETCH_TIMEOUT_MS = 4_000;
 
 function positive(n: unknown): number | null {
   const v = typeof n === "string" || typeof n === "number" ? Number(n) : NaN;
@@ -71,45 +79,46 @@ function classifyExtendedSession(sec: number): "pre" | "post" | null {
   return null;
 }
 
-async function fetchYahooChartJson(yahooSymbol: string): Promise<YahooChartJson | null> {
-  const sym = yahooSymbol.trim();
-  if (!sym) return null;
-
-  const url =
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}` +
-    `?interval=1m&range=1d&includePrePost=true`;
-
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      signal: ac.signal,
-      cache: "no-store",
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "Mozilla/5.0 (compatible; Finsepa/1.0)",
-      },
+async function loadYahooChart1d(yahooSymbol: string): Promise<{
+  json: YahooChartJson | null;
+  stale: boolean;
+}> {
+  if (!(await isYahooUpstreamEnabled())) {
+    yahooMetricsRecordKillSwitchSkip();
+    logYahooHttpEvent({
+      ok: false,
+      stale: false,
+      fromCache: false,
+      status: null,
+      bucket: "kill_switch",
+      range: "1d",
+      latencyMs: null,
+      symbol: yahooSymbol,
+      killSwitch: true,
     });
-    if (!res.ok) return null;
-    const json = (await res.json()) as YahooChartJson;
-    if (json.chart?.error) return null;
-    return json;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+    return { json: null, stale: false };
   }
+  const res = await fetchYahooChartHttp(yahooSymbol, "1d", { timeoutMs: 4_000 });
+  if (!res.ok || !res.json) return { json: null, stale: res.stale };
+  return { json: res.json as YahooChartJson, stale: res.stale };
+}
+
+function recordFreshness(quotedAtSec: number, stale: boolean) {
+  if (stale) return;
+  const age = Math.floor(Date.now() / 1000) - quotedAtSec;
+  yahooMetricsRecordFreshness(age);
 }
 
 /**
  * Yahoo public chart API — same family of endpoints yfinance uses.
  * Feel-test / stock long-tail only; not an official licensed feed.
  * Prefers `regularMarketPrice` (RTH), not pre/post bars.
+ * Tip + extended-hours share one upstream `range=1d` fetch via {@link fetchYahooChartHttp}.
  */
 export async function fetchYahooChartLastQuote(
   yahooSymbol: string,
 ): Promise<YahooChartLastQuote | null> {
-  const json = await fetchYahooChartJson(yahooSymbol);
+  const { json, stale } = await loadYahooChart1d(yahooSymbol);
   const result = json?.chart?.result?.[0];
   if (!result) return null;
 
@@ -139,11 +148,14 @@ export async function fetchYahooChartLastQuote(
     typeof meta.regularMarketTime === "number" && Number.isFinite(meta.regularMarketTime)
       ? Math.floor(meta.regularMarketTime)
       : null;
+  const quotedAtSec = fromMeta ?? fromBar ?? nowSec;
+  recordFreshness(quotedAtSec, stale);
 
   return {
     price,
     previousClose: positive(meta.chartPreviousClose) ?? positive(meta.previousClose),
-    quotedAtSec: fromMeta ?? fromBar ?? nowSec,
+    quotedAtSec,
+    stale,
   };
 }
 
@@ -154,7 +166,7 @@ export async function fetchYahooChartExtendedHoursQuote(
   yahooSymbol: string,
   now: Date = new Date(),
 ): Promise<YahooChartExtendedHoursQuote | null> {
-  const json = await fetchYahooChartJson(yahooSymbol);
+  const { json, stale } = await loadYahooChart1d(yahooSymbol);
   const result = json?.chart?.result?.[0];
   if (!result) return null;
 
@@ -180,7 +192,6 @@ export async function fetchYahooChartExtendedHoursQuote(
   const nowSec = Math.floor(now.getTime() / 1000);
 
   if (!lastExt && (wall === "pre" || wall === "post") && fullday != null) {
-    // No bar yet / sparse tape — fullday is Yahoo's extended session last.
     if (regularMarketPrice == null || Math.abs(fullday - regularMarketPrice) > 0.0001) {
       lastExt = {
         price: fullday,
@@ -192,7 +203,6 @@ export async function fetchYahooChartExtendedHoursQuote(
 
   if (!lastExt) return null;
 
-  // Prefer fresher fullday when it moves off the last bar during live pre/post.
   let price = lastExt.price;
   if (
     (wall === "pre" || wall === "post") &&
@@ -202,11 +212,14 @@ export async function fetchYahooChartExtendedHoursQuote(
     price = fullday;
   }
 
+  recordFreshness(lastExt.sec, stale);
+
   return {
     price,
     quotedAtSec: lastExt.sec,
     session: lastExt.session,
     regularMarketPrice,
     previousClose,
+    stale,
   };
 }

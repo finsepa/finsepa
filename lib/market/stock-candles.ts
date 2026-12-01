@@ -24,6 +24,15 @@ import { getStockChartPointsForApi } from "@/lib/market/stock-chart-data";
 import type { StockChartRange } from "@/lib/market/stock-chart-types";
 import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
+import { isYahooUpstreamEnabled } from "@/lib/market/provider-runtime-controls";
+import {
+  loadTiingo1DMultiSessionCandles,
+  loadTiingoRegularSessionCandles,
+  shouldUseTiingoIntradayCharts,
+} from "@/lib/market/tiingo-intraday-charts";
+import { yahooSymbolForEquity } from "@/lib/market/yahoo-equity-symbol";
+import { fetchYahooChartHttp } from "@/lib/market/yahoo-http";
+import { yahooMetricsRecordKillSwitchSkip } from "@/lib/market/yahoo-metrics";
 
 export type StockCandleInterval = "5m" | "30m" | "1d" | "1w" | "1mo";
 
@@ -207,6 +216,18 @@ async function loadMultiSession1DCandles(routeTicker: string, now: Date): Promis
   });
   const nowSec = Math.floor(now.getTime() / 1000);
   const to = completed ? end : Math.min(nowSec, end);
+  const preferTiingo = shouldUseTiingoIntradayCharts(routeTicker);
+
+  // 0) Tiingo tip: shared 1m OHLCV → 5m (skip Yahoo on this path).
+  if (preferTiingo) {
+    try {
+      const tiingo = await loadTiingo1DMultiSessionCandles(routeTicker, now);
+      if (tiingo.length >= 8) return dropIntradayVolumeOutliers(tiingo);
+      if (tiingo.length > 0) return tiingo;
+    } catch {
+      /* fall through */
+    }
+  }
 
   // 1) EODHD real 5m OHLC in the 4a–8p window.
   try {
@@ -217,77 +238,68 @@ async function loadMultiSession1DCandles(routeTicker: string, now: Date): Promis
     /* fall through */
   }
 
-  // 2) Yahoo 1m includePrePost → 5m OHLC (same source as *_YAHOO / *_MASSIVE line charts).
-  try {
-    const url =
-      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}` +
-      `?interval=1m&range=5d&includePrePost=true`;
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 6_000);
+  // 2) Yahoo 1m includePrePost → 5m OHLC (Yahoo/Massive tip paths only — never when tip=tiingo).
+  if (!preferTiingo) {
     try {
-      const res = await fetch(url, {
-        signal: ac.signal,
-        cache: "no-store",
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "Mozilla/5.0 (compatible; Finsepa/1.0)",
-        },
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          chart?: {
-            result?: Array<{
-              timestamp?: number[];
-              indicators?: {
-                quote?: Array<{
-                  open?: Array<number | null>;
-                  high?: Array<number | null>;
-                  low?: Array<number | null>;
-                  close?: Array<number | null>;
-                  volume?: Array<number | null>;
-                }>;
-              };
-            }>;
+      const yahooSym = yahooSymbolForEquity(symbol);
+      if (yahooSym && (await isYahooUpstreamEnabled())) {
+        const http = await fetchYahooChartHttp(yahooSym, "5d", { timeoutMs: 6_000 });
+        if (http.ok && http.json) {
+          const json = http.json as {
+            chart?: {
+              result?: Array<{
+                timestamp?: number[];
+                indicators?: {
+                  quote?: Array<{
+                    open?: Array<number | null>;
+                    high?: Array<number | null>;
+                    low?: Array<number | null>;
+                    close?: Array<number | null>;
+                    volume?: Array<number | null>;
+                  }>;
+                };
+              }>;
+            };
           };
-        };
-        const result = json.chart?.result?.[0];
-        const ts = result?.timestamp ?? [];
-        const q = result?.indicators?.quote?.[0];
-        const rows: (OhlcBar & { ymd: string; bucket: number })[] = [];
-        for (let i = 0; i < ts.length; i++) {
-          const time = typeof ts[i] === "number" ? Math.floor(ts[i]!) : null;
-          const close = num(q?.close?.[i]);
-          const open = num(q?.open?.[i]) ?? close;
-          const high = num(q?.high?.[i]) ?? close;
-          const low = num(q?.low?.[i]) ?? close;
-          if (time == null || close == null || open == null || high == null || low == null) continue;
-          if (time < start || time > to) continue;
-          const { ymd, minutes } = nyYmdAndMinutes(time);
-          if (ymd !== displayYmd) continue;
-          if (minutes < MULTI_SESSION_OPEN_MIN || minutes > MULTI_SESSION_CLOSE_MIN) continue;
-          const bucket = Math.floor(minutes / 5) * 5;
-          const vol = num(q?.volume?.[i]);
-          rows.push({
-            ymd,
-            bucket,
-            time: time - (minutes - bucket) * 60,
-            open,
-            high: Math.max(high, open, close),
-            low: Math.min(low, open, close),
-            close,
-            volume: vol != null && vol >= 0 ? vol : undefined,
-          });
+          const result = json.chart?.result?.[0];
+          const ts = result?.timestamp ?? [];
+          const q = result?.indicators?.quote?.[0];
+          const rows: (OhlcBar & { ymd: string; bucket: number })[] = [];
+          for (let i = 0; i < ts.length; i++) {
+            const time = typeof ts[i] === "number" ? Math.floor(ts[i]!) : null;
+            const close = num(q?.close?.[i]);
+            const open = num(q?.open?.[i]) ?? close;
+            const high = num(q?.high?.[i]) ?? close;
+            const low = num(q?.low?.[i]) ?? close;
+            if (time == null || close == null || open == null || high == null || low == null) continue;
+            if (time < start || time > to) continue;
+            const { ymd, minutes } = nyYmdAndMinutes(time);
+            if (ymd !== displayYmd) continue;
+            if (minutes < MULTI_SESSION_OPEN_MIN || minutes > MULTI_SESSION_CLOSE_MIN) continue;
+            const bucket = Math.floor(minutes / 5) * 5;
+            const vol = num(q?.volume?.[i]);
+            rows.push({
+              ymd,
+              bucket,
+              time: time - (minutes - bucket) * 60,
+              open,
+              high: Math.max(high, open, close),
+              low: Math.min(low, open, close),
+              close,
+              volume: vol != null && vol >= 0 ? vol : undefined,
+            });
+          }
+          rows.sort((a, b) => a.time - b.time);
+          const yahoo5m = aggregateBy(rows, (r) => `${r.ymd}-${r.bucket}`);
+          if (yahoo5m.length >= 8) return dropIntradayVolumeOutliers(yahoo5m);
+          if (yahoo5m.length > 0) return yahoo5m;
         }
-        rows.sort((a, b) => a.time - b.time);
-        const yahoo5m = aggregateBy(rows, (r) => `${r.ymd}-${r.bucket}`);
-        if (yahoo5m.length >= 8) return dropIntradayVolumeOutliers(yahoo5m);
-        if (yahoo5m.length > 0) return yahoo5m;
+      } else if (yahooSym) {
+        yahooMetricsRecordKillSwitchSkip();
       }
-    } finally {
-      clearTimeout(timer);
+    } catch {
+      /* fall through */
     }
-  } catch {
-    /* fall through */
   }
 
   // 3) Synthesize 5m from the multi-session 1D line (last resort).
@@ -389,6 +401,24 @@ export async function loadStockCandles(ticker: string, range: StockChartRange): 
   }
 
   if (range === "1D" || range === "5D") {
+    // Tiingo tip: RTH 5m/30m from shared 1m OHLCV (no Yahoo chart HTTP).
+    if (shouldUseTiingoIntradayCharts(routeTicker)) {
+      try {
+        const tiingo = await loadTiingoRegularSessionCandles(routeTicker, range, now);
+        if (tiingo.length > 0) {
+          return {
+            ticker: symbol,
+            range,
+            interval: range === "1D" ? "5m" : "30m",
+            candles: dropIntradayVolumeOutliers(tiingo),
+            live,
+          };
+        }
+      } catch {
+        /* fall through to EODHD */
+      }
+    }
+
     const nowSec = Math.floor(now.getTime() / 1000);
     const [finalized, latest] = await Promise.all([
       getFinalizedIntraday5mBars(symbol, intradayEpoch(nowSec)),

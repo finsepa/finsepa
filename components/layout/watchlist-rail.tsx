@@ -176,7 +176,7 @@ function WatchlistRailRow({
             <LiveDigitFlashText
               value={row.price}
               text={priceText}
-              animate={row.kind === "crypto"}
+              resetKey={row.storageKey || row.symbol}
               className="shrink-0 text-right text-[14px] font-normal leading-5 text-fg"
             />
           ) : null}

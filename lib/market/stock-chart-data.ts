@@ -39,7 +39,14 @@ import {
   loadStock1DMultiSessionChartPointsForLiveMinuteAllowlist,
 } from "@/lib/market/yahoo-1d-multi-session";
 import { getLiveEquityTip } from "@/lib/market/live-equity-tip-provider";
+import { resolveLiveTipProvider } from "@/lib/market/live-tip-provider";
 import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
+import {
+  loadTiingo5DLinePoints,
+  shouldUseTiingoIntradayCharts,
+} from "@/lib/market/tiingo-intraday-charts";
+import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
+import { usesTiingoLiveStockSpot } from "@/lib/market/tiingo-live-tickers";
 import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
 import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import { loadStock1DLiveWsMinuteChartPoints } from "@/lib/market/stock-1d-ws-minute-chart";
@@ -1056,6 +1063,23 @@ async function load5DChartPoints(
   opts?: StockChartLoadOpts,
 ): Promise<StockChartPoint[]> {
   const noUsSession = opts?.disableUsSessionFilters === true;
+
+  // Tiingo tip: shared 1m OHLCV soft cache (same as 1D line/candles) — skip Yahoo/EODHD fan-out.
+  if (shouldUseTiingoIntradayCharts(ticker)) {
+    let pts = await loadTiingo5DLinePoints(ticker);
+    if (pts.length >= 2) {
+      if (!noUsSession) {
+        pts = finalizeMultiDayChartPointsForSession(pts, now);
+        pts = trimPointsToLastNUsSessionDays(pts, 5);
+      } else {
+        pts = trimPointsToLastNUtcCalendarDays(pts, 5);
+      }
+      if (pts.length) {
+        return minGapDownsampleChartPoints(pts, SESSION_INTRADAY_CHART_BAR_GAP_SEC);
+      }
+    }
+  }
+
   const tries: { lookbackSec: number; interval: "5m" | "1m" | "1h" }[] = [
     { lookbackSec: 14 * 86400, interval: "1m" },
     { lookbackSec: 10 * 86400, interval: "1m" },
@@ -1572,12 +1596,21 @@ export type StockSpotQuote = {
   /** Trade / quote UNIX seconds when known (EODHD realtime timestamp or minute bar). */
   quotedAtSec?: number | null;
   /** Diagnostic — matches crypto live-price `source` (ws tip vs EODHD REST vs chart). */
-  source?: "ws" | "massive" | "yahoo" | "realtime" | "delayed" | "chart";
+  source?: "ws" | "massive" | "yahoo" | "tiingo" | "realtime" | "delayed" | "chart";
+  /**
+   * True when Yahoo last-good was served after upstream failure/circuit.
+   * Must not be treated as a fresh live tip for sparkline/header pins.
+   */
+  stale?: boolean;
 };
 
-/** Header / 1D tip may pin when the quote comes from a live tape. */
-export function isStockLiveChartTipSource(source: string | null | undefined): boolean {
-  return source === "ws" || source === "massive" || source === "yahoo";
+/** Header / 1D tip may pin when the quote comes from a live tape (not a stale fallback). */
+export function isStockLiveChartTipSource(
+  source: string | null | undefined,
+  opts?: { stale?: boolean | null },
+): boolean {
+  if (opts?.stale) return false;
+  return source === "ws" || source === "massive" || source === "yahoo" || source === "tiingo";
 }
 
 
@@ -1768,24 +1801,35 @@ async function enhanceLiveSpotQuoteWithMinuteStore(
 
 /**
  * Live-price API + SSR hot fields.
- * Feel-test aliases: `TSLA_MASSIVE` / `TSLA_YAHOO` / `TSLA_WEBSOCKET`.
- * Env Yahoo/Massive allowlists optional; plain TSLA/JPM use EODHD WS when on the 1D allowlist.
+ * Feel-test aliases: `TSLA_MASSIVE` / `TSLA_YAHOO` / `TSLA_TIINGO` / `TSLA_WEBSOCKET`.
+ * Env Yahoo/Massive/Tiingo allowlists optional; plain TSLA/JPM use EODHD WS when on the 1D allowlist.
  */
 export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpotQuote> {
   const now = new Date();
   const dataTicker = resolveStockDataTicker(ticker);
 
-  // Yahoo / Massive live tip (shared TTL). Feel-test aliases + YAHOO_LIVE_STOCKS / LIVE_TIP_PROVIDER.
+  // Yahoo / Massive / Tiingo live tip (shared TTL). Feel-test aliases + env tip providers.
+  // Global LIVE_TIP_PROVIDER=tiingo covers all Tiingo-mapped equities (not only TIINGO_LIVE_STOCKS).
   // Prior close: prefer EODHD/session cache — never Yahoo chartPreviousClose alone.
-  if (usesMassiveLiveStockSpot(ticker) || usesYahooLiveStockSpot(ticker)) {
+  // Fresh tips win; stale last-good never blocks authorized EODHD/WS fallbacks.
+  const tipProvider = resolveLiveTipProvider(ticker);
+  const tipTiingoMapped =
+    tipProvider === "tiingo" && Boolean(tiingoSymbolForEquity(dataTicker));
+  let staleTipFallback: Awaited<ReturnType<typeof getLiveEquityTip>> = null;
+  if (
+    tipTiingoMapped ||
+    usesMassiveLiveStockSpot(ticker) ||
+    usesYahooLiveStockSpot(ticker) ||
+    usesTiingoLiveStockSpot(ticker)
+  ) {
     const tip = await getLiveEquityTip(ticker);
-    if (tip) {
+    if (tip && !tip.stale) {
       const base = await getStockSpotQuoteLiveSessionCached(dataTicker);
       const previousClose =
-        tip.source === "massive"
+        tip.source === "massive" || tip.source === "tiingo"
           ? tip.previousClose ?? base.previousClose
           : base.previousClose ?? tip.previousClose;
-      if (getUsEquityMarketSession(now) === "regular") {
+      if (getUsEquityMarketSession(now) === "regular" && !tipTiingoMapped) {
         recordStockSessionMinuteBar(dataTicker, tip.price, now);
       }
       return {
@@ -1793,11 +1837,31 @@ export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpot
         previousClose,
         quotedAtSec: tip.quotedAtSec,
         source: tip.source,
+        stale: false,
       };
     }
+    if (tip?.stale) staleTipFallback = tip;
   }
 
   if (getUsEquityMarketSession(now) === "regular") {
+    // Tip=tiingo owns mapped equities — do not fall through to WS minute-store / watch.
+    if (tipTiingoMapped) {
+      const base = await getStockSpotQuoteLiveSessionCached(dataTicker);
+      if (base.price != null && Number.isFinite(base.price) && base.price > 0) {
+        return { ...base, source: base.source ?? ("realtime" as const), stale: false };
+      }
+      if (staleTipFallback) {
+        return {
+          price: staleTipFallback.price,
+          previousClose: staleTipFallback.previousClose ?? base.previousClose,
+          quotedAtSec: staleTipFallback.quotedAtSec,
+          source: staleTipFallback.source,
+          stale: true,
+        };
+      }
+      return getStockSpotQuoteCached(dataTicker);
+    }
+
     requestStockMinuteBarWatch(dataTicker);
     const liveAllowlist = isStock1DLiveMinuteChartTicker(ticker);
 
@@ -1812,6 +1876,7 @@ export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpot
           previousClose: base.previousClose,
           quotedAtSec: fromWs.quotedAtSec,
           source: "ws",
+          stale: false,
         };
         recordStockSessionMinuteBar(dataTicker, wsPrice, now);
         return quote;
@@ -1821,7 +1886,7 @@ export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpot
     const base = await getStockSpotQuoteLiveSessionCached(dataTicker);
     const quote =
       base.price != null && Number.isFinite(base.price) && base.price > 0
-        ? { ...base, source: base.source ?? ("realtime" as const) }
+        ? { ...base, source: base.source ?? ("realtime" as const), stale: false }
         : await enhanceLiveSpotQuoteWithMinuteStore(dataTicker, base, now);
     if (
       liveAllowlist &&
@@ -1831,8 +1896,32 @@ export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpot
     ) {
       recordStockSessionMinuteBar(dataTicker, quote.price, now);
     }
-    return quote;
+    if (quote.price != null && Number.isFinite(quote.price) && quote.price > 0) {
+      return { ...quote, stale: false };
+    }
+  } else {
+    const cached = await getStockSpotQuoteCached(dataTicker);
+    if (cached.price != null && Number.isFinite(cached.price) && cached.price > 0) {
+      return { ...cached, stale: false };
+    }
   }
+
+  // Last resort: Yahoo last-good (explicitly stale — never presented as live tip).
+  if (staleTipFallback) {
+    const base = await getStockSpotQuoteLiveSessionCached(dataTicker);
+    const previousClose =
+      staleTipFallback.source === "massive" || staleTipFallback.source === "tiingo"
+        ? staleTipFallback.previousClose ?? base.previousClose
+        : base.previousClose ?? staleTipFallback.previousClose;
+    return {
+      price: staleTipFallback.price,
+      previousClose,
+      quotedAtSec: staleTipFallback.quotedAtSec,
+      source: staleTipFallback.source,
+      stale: true,
+    };
+  }
+
   return getStockSpotQuoteCached(dataTicker);
 }
 

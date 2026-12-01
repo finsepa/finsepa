@@ -5,13 +5,18 @@ export function applyLivePricesToHoldings(
   holdings: PortfolioHolding[],
   prices: Record<string, number | null>,
 ): PortfolioHolding[] {
-  return holdings.map((h) => {
+  let changed = false;
+  const next = holdings.map((h) => {
     const p = prices[h.symbol.trim().toUpperCase()];
     if (p == null) return h;
+    const currentValue = h.shares * p;
+    if (h.marketPrice === p && h.currentValue === currentValue) return h;
+    changed = true;
     return {
       ...h,
       marketPrice: p,
-      currentValue: h.shares * p,
+      currentValue,
     };
   });
+  return changed ? next : holdings;
 }

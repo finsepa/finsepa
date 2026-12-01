@@ -1,38 +1,75 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore, type RefObject } from "react";
 
 import {
   equityLiveQuotesFromPayload,
   type EquityLiveQuote,
   type EquityLiveQuotesPayload,
 } from "@/lib/market/equity-live-quotes-shared";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
-/** Align with tip TTL / crypto poll cadence. */
+/** Align with tip TTL / crypto poll cadence. Active asset pages keep their own intervals. */
 export const EQUITY_LIVE_QUOTES_POLL_MS = 15_000;
 
 type Snapshot = Record<string, EquityLiveQuote> | null;
+
+type SubscriberState = {
+  symbolsKey: string;
+  /** False when the mounting surface is off-screen — still registered, but not polled. */
+  active: boolean;
+};
 
 let snapshot: Snapshot = null;
 let lastFetchedAtMs = 0;
 let inflight: Promise<void> | null = null;
 let timer: number | null = null;
 let subscriberCount = 0;
-let symbolsQuery = "";
+const subscriberState = new Map<string, SubscriberState>();
+let mergedSymbolsQuery = "";
 const listeners = new Set<() => void>();
 
 function emit() {
   for (const l of listeners) l();
 }
 
-function buildUrl(): string {
+function rebuildMergedSymbolsQuery(): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const sub of subscriberState.values()) {
+    if (!sub.active || !sub.symbolsKey) continue;
+    for (const part of sub.symbolsKey.split(",")) {
+      const s = part.trim().toUpperCase();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  out.sort();
+  return out.join(",");
+}
+
+function anyActiveSubscriber(): boolean {
+  for (const sub of subscriberState.values()) {
+    if (sub.active) return true;
+  }
+  return false;
+}
+
+function buildUrl(symbolsQuery: string): string {
   if (!symbolsQuery) return "/api/equities/live-quotes";
   return `/api/equities/live-quotes?symbols=${encodeURIComponent(symbolsQuery)}`;
 }
 
 function fetchNow(): Promise<void> {
   if (inflight) return inflight;
-  const url = buildUrl();
+  if (typeof document !== "undefined" && document.hidden) {
+    return Promise.resolve();
+  }
+  if (!anyActiveSubscriber()) return Promise.resolve();
+  if (getUsEquityMarketSession(new Date()) === "closed") return Promise.resolve();
+
+  const url = buildUrl(mergedSymbolsQuery);
   inflight = fetch(url)
     .then(async (res) => {
       if (!res.ok) return;
@@ -53,11 +90,16 @@ function fetchNow(): Promise<void> {
 
 function tick() {
   if (typeof document !== "undefined" && document.hidden) return;
+  if (!anyActiveSubscriber()) return;
+  if (getUsEquityMarketSession(new Date()) === "closed") return;
   void fetchNow();
 }
 
 function onVisibility() {
-  if (!document.hidden && Date.now() - lastFetchedAtMs >= EQUITY_LIVE_QUOTES_POLL_MS) void fetchNow();
+  if (document.hidden) return;
+  // Immediate refresh when the user returns to an active page.
+  lastFetchedAtMs = 0;
+  void fetchNow();
 }
 
 function retain() {
@@ -86,6 +128,11 @@ function subscribe(listener: () => void) {
 const getSnapshot = () => snapshot;
 const getServerSnapshot = (): Snapshot => null;
 
+/** Latest tip map for surfaces that need to skip stale overview marks (portfolio). */
+export function getEquityLiveQuotesSnapshot(): Snapshot {
+  return snapshot;
+}
+
 function normalizeSymbolsKey(symbols: readonly string[] | undefined): string {
   if (!symbols?.length) return "";
   const seen = new Set<string>();
@@ -100,29 +147,67 @@ function normalizeSymbolsKey(symbols: readonly string[] | undefined): string {
   return out.join(",");
 }
 
+/** True when `ref` intersects the viewport (section-level adaptive polling). */
+export function useInViewport(ref: RefObject<Element | null>, enabled = true): boolean {
+  const [inView, setInView] = useState(true);
+  useEffect(() => {
+    if (!enabled) return;
+    const el = ref.current;
+    // Without IntersectionObserver, keep the optimistic default (`true`).
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const hit = entries.some((e) => e.isIntersecting);
+        setInView(hit);
+      },
+      { root: null, rootMargin: "80px", threshold: 0.01 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [ref, enabled]);
+  return enabled ? inView : false;
+}
+
 /**
- * Shared tip poller for Markets. Pass visible screener tickers so live updates
- * cover the current page (merged server-side with index cards / mega-cap seed).
+ * Shared tip poller for Markets / watchlist / portfolio.
+ * - Merges per-subscriber symbol sets (no global overwrite)
+ * - Pauses when tab hidden or US session closed
+ * - Skips inactive (off-screen) subscribers
+ * - Immediate fetch when the tab becomes visible again
  */
 export function useEquityLiveQuotes(
   enabled = true,
   symbols?: readonly string[],
+  opts?: { surfaceActive?: boolean },
 ): Snapshot {
+  const subscriberId = useId();
   const key = normalizeSymbolsKey(symbols);
+  const surfaceActive = opts?.surfaceActive ?? true;
 
   useEffect(() => {
-    if (!enabled) return;
-    const prev = symbolsQuery;
-    symbolsQuery = key;
+    if (!enabled) {
+      if (subscriberState.has(subscriberId)) {
+        subscriberState.delete(subscriberId);
+        mergedSymbolsQuery = rebuildMergedSymbolsQuery();
+      }
+      return;
+    }
+    const prevMerged = mergedSymbolsQuery;
+    const prevActive = anyActiveSubscriber();
+    subscriberState.set(subscriberId, { symbolsKey: key, active: surfaceActive });
+    mergedSymbolsQuery = rebuildMergedSymbolsQuery();
     retain();
-    if (key !== prev) {
+    const becameActive = surfaceActive && !prevActive;
+    if (mergedSymbolsQuery !== prevMerged || becameActive) {
       lastFetchedAtMs = 0;
       void fetchNow();
     }
     return () => {
+      subscriberState.delete(subscriberId);
+      mergedSymbolsQuery = rebuildMergedSymbolsQuery();
       release();
     };
-  }, [enabled, key]);
+  }, [enabled, key, subscriberId, surfaceActive]);
 
   const quotes = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   return enabled ? quotes : null;

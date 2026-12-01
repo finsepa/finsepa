@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState, type CSSProperties, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
 
 import { ChangeCaretIcon } from "@/components/screener/change-pct";
 import { CompanyLogo } from "@/components/screener/company-logo";
@@ -27,7 +27,7 @@ import {
   equityLiveChangePct,
   findEquityLiveQuote,
 } from "@/lib/market/equity-live-quotes-shared";
-import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
+import { useEquityLiveQuotes, useInViewport } from "@/lib/market/use-equity-live-quotes";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
 type IndexEntry = {
@@ -169,6 +169,8 @@ export function IndexCards({
   scrollRef?: Ref<HTMLDivElement>;
 }) {
   const [cards, setCards] = useState<IndexCardData[]>(() => seedIndexCards(initialCards));
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const surfaceInView = useInViewport(surfaceRef, true);
   const [equityLiveEnabled, setEquityLiveEnabled] = useState(
     () => getUsEquityMarketSession(new Date()) !== "closed",
   );
@@ -178,7 +180,16 @@ export function IndexCards({
     const id = window.setInterval(tick, 30_000);
     return () => window.clearInterval(id);
   }, []);
-  const liveQuotes = useEquityLiveQuotes(equityLiveEnabled);
+  const equityLiveSymbols = useMemo(
+    () =>
+      MARKET_INDICES_TODAY.map((row) => row.eodhdSymbol)
+        .filter((s): s is string => Boolean(s?.trim()))
+        .map((s) => s.trim().toUpperCase()),
+    [],
+  );
+  const liveQuotes = useEquityLiveQuotes(equityLiveEnabled, equityLiveSymbols, {
+    surfaceActive: surfaceInView,
+  });
 
   useEffect(() => {
     if (Array.isArray(initialCards) && initialCards.length > 0) {
@@ -224,7 +235,8 @@ export function IndexCards({
       const symbol = MARKET_INDICES_TODAY.find((row) => row.name === card.name)?.eodhdSymbol;
       if (!symbol) return card;
       const q = findEquityLiveQuote(liveQuotes, symbol);
-      if (!q) return card;
+      // Never present stale last-good as a live index print.
+      if (!q || q.stale) return card;
       const pct = equityLiveChangePct(q.price, q.previousClose);
       const spark = card.sparklineToday;
       const sparklineToday =
@@ -247,7 +259,7 @@ export function IndexCards({
       const symbol = entry.logoSymbol;
       if (!symbol) return entry;
       const q = findEquityLiveQuote(liveQuotes, symbol);
-      if (!q) return entry;
+      if (!q || q.stale) return entry;
       return {
         ...entry,
         flashTicks: true,
@@ -257,7 +269,7 @@ export function IndexCards({
   const fadeIn = true;
 
   return (
-    <div className={outerClassName}>
+    <div ref={surfaceRef} className={outerClassName}>
       <div ref={scrollRef} className={scrollClassName} aria-label="Market indices">
         <div className={gridClassName} style={gridStyle}>
         {entries.map(({ name, price, flashTicks, value, change, positive, neutral, href, logoSymbol, logoUrl }) => {

@@ -148,6 +148,23 @@ const EMPTY_CHART_DISPLAY: ChartDisplayState = {
   scrubPeriodLabel: null,
 };
 
+function chartDisplayStateEqual(a: ChartDisplayState, b: ChartDisplayState): boolean {
+  return (
+    a.loading === b.loading &&
+    a.empty === b.empty &&
+    a.displayPrice === b.displayPrice &&
+    a.displayChangePct === b.displayChangePct &&
+    a.displayChangeAbs === b.displayChangeAbs &&
+    a.selectionChangeAbs === b.selectionChangeAbs &&
+    a.selectionChangePct === b.selectionChangePct &&
+    a.isHovering === b.isHovering &&
+    a.selectionActive === b.selectionActive &&
+    a.periodLabelOverride === b.periodLabelOverride &&
+    a.priceTimestampLabel === b.priceTimestampLabel &&
+    a.scrubPeriodLabel === b.scrubPeriodLabel
+  );
+}
+
 function stockHeaderMetaIsIncomplete(meta: StockDetailHeaderMeta | null): boolean {
   if (!meta) return true;
   return !meta.exchange?.trim() && !meta.sector?.trim() && !meta.industry?.trim();
@@ -528,7 +545,7 @@ export function StockPageContent({
       if (next.priceTimestampLabel == null && prev.priceTimestampLabel != null) {
         next.priceTimestampLabel = prev.priceTimestampLabel;
       }
-      return next;
+      return chartDisplayStateEqual(prev, next) ? prev : next;
     });
   }, []);
 
@@ -546,6 +563,7 @@ export function StockPageContent({
       if (next.priceTimestampLabel == null && prev?.priceTimestampLabel != null) {
         next.priceTimestampLabel = prev.priceTimestampLabel;
       }
+      if (prev && chartDisplayStateEqual(prev, next)) return prev;
       return next;
     });
   }, []);
@@ -581,10 +599,11 @@ export function StockPageContent({
   const [headerLiveSpotClient, setHeaderLiveSpotClient] = useState<number | null>(null);
   const [headerPriorCloseClient, setHeaderPriorCloseClient] = useState<number | null>(null);
   const [headerQuoteAtSec, setHeaderQuoteAtSec] = useState(() => Math.floor(Date.now() / 1000));
-  /** Crypto-style quote metadata — tip/sparkline pins when `source` is `ws`, `massive`, or `yahoo`. */
+  /** Crypto-style quote metadata — tip/sparkline pins when `source` is live tape (not stale). */
   const [headerLiveQuote, setHeaderLiveQuote] = useState<{
     quotedAtSec: number | null;
     source: string | null;
+    stale: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -652,6 +671,7 @@ export function StockPageContent({
           previousClose?: unknown;
           quotedAtSec?: unknown;
           source?: unknown;
+          stale?: unknown;
         };
         const p = json.price;
         const prev = json.previousClose;
@@ -660,11 +680,13 @@ export function StockPageContent({
             ? json.quotedAtSec
             : null;
         const source = typeof json.source === "string" ? json.source : null;
+        const stale = json.stale === true;
         if (process.env.NODE_ENV === "development") {
           console.log("[header-live-spot]", ticker, {
             price: p,
             quotedAtSec,
             source,
+            stale,
             ok: res.ok,
           });
         }
@@ -676,7 +698,7 @@ export function StockPageContent({
           !cancelled
         ) {
           setHeaderLiveSpotClient(p);
-          setHeaderLiveQuote({ quotedAtSec, source });
+          setHeaderLiveQuote({ quotedAtSec, source, stale });
           if (quotedAtSec != null) setHeaderQuoteAtSec(quotedAtSec);
         }
         if (typeof prev === "number" && Number.isFinite(prev) && prev > 0 && !cancelled) {
@@ -791,7 +813,7 @@ export function StockPageContent({
 
   /**
    * 1D sparkline / line tip — crypto-style: only when live-price is a live tape
-   * (`ws` / `massive` / `yahoo`). Post-market / completed multi-session still pins from
+   * (`ws` / `massive` / `yahoo` / `tiingo`). Post-market / completed multi-session still pins from
    * the extended-hours header quote so tip badge matches AH/pre price.
    */
   const chartLiveSpotUsd = useMemo(() => {
@@ -800,9 +822,11 @@ export function StockPageContent({
     if (usesStock1DMultiSessionChart(ticker)) {
       if (getUsEquityMarketSession(now) === "regular") {
         const tipOk =
-          headerLiveQuote?.source === "ws" ||
-          headerLiveQuote?.source === "massive" ||
-          headerLiveQuote?.source === "yahoo";
+          !headerLiveQuote?.stale &&
+          (headerLiveQuote?.source === "ws" ||
+            headerLiveQuote?.source === "massive" ||
+            headerLiveQuote?.source === "yahoo" ||
+            headerLiveQuote?.source === "tiingo");
         return tipOk ? headerLiveSpotForMerge : null;
       }
       const p = extendedHoursQuote?.extendedPrice;
@@ -811,9 +835,11 @@ export function StockPageContent({
     if (!chartLiveSessionMinute) return null;
     if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
       const tipOk =
-        headerLiveQuote?.source === "ws" ||
-        headerLiveQuote?.source === "massive" ||
-        headerLiveQuote?.source === "yahoo";
+        !headerLiveQuote?.stale &&
+        (headerLiveQuote?.source === "ws" ||
+          headerLiveQuote?.source === "massive" ||
+          headerLiveQuote?.source === "yahoo" ||
+          headerLiveQuote?.source === "tiingo");
       return tipOk ? headerLiveSpotForMerge : null;
     }
     if (usesStock1DLiveWsPostMarketChart(ticker, now)) {
@@ -826,6 +852,7 @@ export function StockPageContent({
     range,
     ticker,
     headerLiveQuote?.source,
+    headerLiveQuote?.stale,
     headerLiveSpotForMerge,
     extendedHoursQuote?.extendedPrice,
     regularSessionClock,
@@ -838,9 +865,11 @@ export function StockPageContent({
     if (usesStock1DMultiSessionChart(ticker)) {
       if (getUsEquityMarketSession(now) === "regular") {
         const tipOk =
-          headerLiveQuote?.source === "ws" ||
-          headerLiveQuote?.source === "massive" ||
-          headerLiveQuote?.source === "yahoo";
+          !headerLiveQuote?.stale &&
+          (headerLiveQuote?.source === "ws" ||
+            headerLiveQuote?.source === "massive" ||
+            headerLiveQuote?.source === "yahoo" ||
+            headerLiveQuote?.source === "tiingo");
         return tipOk ? headerLiveQuote.quotedAtSec : null;
       }
       return null;
@@ -848,9 +877,11 @@ export function StockPageContent({
     if (!chartLiveSessionMinute) return null;
     if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
       const tipOk =
-        headerLiveQuote?.source === "ws" ||
-        headerLiveQuote?.source === "massive" ||
-        headerLiveQuote?.source === "yahoo";
+        !headerLiveQuote?.stale &&
+        (headerLiveQuote?.source === "ws" ||
+          headerLiveQuote?.source === "massive" ||
+          headerLiveQuote?.source === "yahoo" ||
+          headerLiveQuote?.source === "tiingo");
       return tipOk ? headerLiveQuote.quotedAtSec : null;
     }
     return null;
@@ -859,6 +890,7 @@ export function StockPageContent({
     range,
     ticker,
     headerLiveQuote?.source,
+    headerLiveQuote?.stale,
     headerLiveQuote?.quotedAtSec,
     regularSessionClock,
   ]);

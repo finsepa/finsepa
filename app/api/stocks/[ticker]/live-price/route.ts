@@ -60,6 +60,7 @@ export async function GET(request: Request, { params }: Ctx) {
       quotedAtSec,
       previousClose: quote.previousClose,
       source: quote.source ?? null,
+      stale: quote.stale === true,
       session,
     });
   }
@@ -71,6 +72,7 @@ export async function GET(request: Request, { params }: Ctx) {
       previousClose: quote.previousClose,
       quotedAtSec,
       source: quote.source ?? null,
+      stale: quote.stale === true,
     },
     { headers: { "Cache-Control": cacheControl } },
   );

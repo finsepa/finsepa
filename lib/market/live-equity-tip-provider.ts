@@ -6,7 +6,20 @@ import {
 } from "@/lib/data/cache-policy";
 import { sharedLiveCacheGet } from "@/lib/market/live-equity-shared-cache";
 import { fetchMassiveUsStockLiveQuote } from "@/lib/market/massive-us-stock-snapshot";
+import {
+  isTiingoUpstreamEnabled,
+  isYahooUpstreamEnabled,
+} from "@/lib/market/provider-runtime-controls";
 import { resolveStockDataTicker, stockFeelTestApproach } from "@/lib/market/stock-feel-test-aliases";
+import {
+  resolveLiveTipProvider,
+  type LiveTipProvider,
+} from "@/lib/market/live-tip-provider";
+import { fetchTiingo1mBars } from "@/lib/market/tiingo-http";
+import { fetchTiingoUsStockLiveQuote } from "@/lib/market/tiingo-us-stock-snapshot";
+import { tiingoMetricsRecordKillSwitchSkip } from "@/lib/market/tiingo-metrics";
+import { logTiingoHttpEvent } from "@/lib/market/tiingo-structured-log";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import { yahooSymbolForEquity } from "@/lib/market/yahoo-equity-symbol";
 import {
   fetchYahooChartExtendedHoursQuote,
@@ -14,15 +27,26 @@ import {
   type YahooChartExtendedHoursQuote,
   type YahooChartLastQuote,
 } from "@/lib/market/yahoo-chart-quote";
+import { fetchYahooChartHttp } from "@/lib/market/yahoo-http";
+import {
+  yahooMetricsRecordKillSwitchSkip,
+  yahooMetricsRecordMassiveTip,
+  yahooMetricsRecordSkippedClosedSession,
+  yahooMetricsRecordYahooAfterMassive,
+} from "@/lib/market/yahoo-metrics";
+import { logYahooHttpEvent } from "@/lib/market/yahoo-structured-log";
 
-export type LiveTipProvider = "yahoo" | "massive";
+export type { LiveTipProvider };
+export { resolveLiveTipProvider };
 
 export type LiveEquityTip = {
   price: number;
   /** Prefer not to trust for % — callers should overlay EODHD / official close. */
   previousClose: number | null;
   quotedAtSec: number;
-  source: "yahoo" | "massive";
+  source: "yahoo" | "massive" | "tiingo";
+  /** Last-good / circuit fallback — not a fresh upstream print. */
+  stale: boolean;
 };
 
 export type LiveEquity1dBar = { time: number; value: number };
@@ -30,75 +54,80 @@ export type LiveEquity1dBar = { time: number; value: number };
 const TIP_TTL_MS = REVALIDATE_STOCK_1D_LIVE_SPOT * 1000;
 const BARS_TTL_MS = REVALIDATE_STOCK_1D_LIVE_CHART * 1000;
 
-/**
- * Global tip provider for allowlisted / `*` live equities.
- * Feel-test aliases still win per-route (`TSLA_MASSIVE` → massive tip).
- * `LIVE_TIP_PROVIDER=massive` flips the default tip; 1D bars stay Yahoo.
- */
-export function resolveLiveTipProvider(routeTicker?: string): LiveTipProvider {
-  const approach = routeTicker ? stockFeelTestApproach(routeTicker) : null;
-  if (approach === "massive") return "massive";
-  if (approach === "yahoo") return "yahoo";
-  const raw = (process.env.LIVE_TIP_PROVIDER ?? "yahoo").trim().toLowerCase();
-  return raw === "massive" ? "massive" : "yahoo";
-}
-
 function positive(n: unknown): number | null {
   const v = typeof n === "string" || typeof n === "number" ? Number(n) : NaN;
   return Number.isFinite(v) && v > 0 ? v : null;
 }
 
+type YahooBarsJson = {
+  chart?: {
+    result?: Array<{
+      timestamp?: number[];
+      indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+    }>;
+  };
+};
+
+async function assertYahooUpstreamOrSkip(symbol: string, range: "1d" | "5d"): Promise<boolean> {
+  const ok = await isYahooUpstreamEnabled();
+  if (ok) return true;
+  yahooMetricsRecordKillSwitchSkip();
+  logYahooHttpEvent({
+    ok: false,
+    stale: false,
+    fromCache: false,
+    status: null,
+    bucket: "kill_switch",
+    range,
+    latencyMs: null,
+    symbol,
+    killSwitch: true,
+  });
+  return false;
+}
+
+async function assertTiingoUpstreamOrSkip(symbol: string): Promise<boolean> {
+  const ok = await isTiingoUpstreamEnabled();
+  if (ok) return true;
+  tiingoMetricsRecordKillSwitchSkip();
+  logTiingoHttpEvent({
+    ok: false,
+    stale: false,
+    fromCache: false,
+    status: null,
+    bucket: "kill_switch",
+    kind: "snapshot",
+    latencyMs: null,
+    bytes: null,
+    symbol,
+    tickerCount: 1,
+    killSwitch: true,
+  });
+  return false;
+}
+
 async function fetchYahoo1mPrePostBarsUncached(yahooSymbol: string): Promise<LiveEquity1dBar[]> {
-  const sym = yahooSymbol.trim();
-  if (!sym) return [];
-
-  const url =
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}` +
-    `?interval=1m&range=5d&includePrePost=true`;
-
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 6_000);
-  try {
-    const res = await fetch(url, {
-      signal: ac.signal,
-      cache: "no-store",
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "Mozilla/5.0 (compatible; Finsepa/1.0)",
-      },
-    });
-    if (!res.ok) return [];
-    const json = (await res.json()) as {
-      chart?: {
-        result?: Array<{
-          timestamp?: number[];
-          indicators?: { quote?: Array<{ close?: Array<number | null> }> };
-        }>;
-        error?: unknown;
-      };
-    };
-    if (json.chart?.error) return [];
-    const result = json.chart?.result?.[0];
-    const ts = result?.timestamp ?? [];
-    const closes = result?.indicators?.quote?.[0]?.close ?? [];
-    const out: LiveEquity1dBar[] = [];
-    for (let i = 0; i < ts.length; i++) {
-      const time = typeof ts[i] === "number" ? Math.floor(ts[i]!) : null;
-      const value = positive(closes[i]);
-      if (time == null || value == null) continue;
-      out.push({ time, value });
-    }
-    return out;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
+  if (!(await assertYahooUpstreamOrSkip(yahooSymbol, "5d"))) return [];
+  const res = await fetchYahooChartHttp(yahooSymbol, "5d", { timeoutMs: 6_000 });
+  if (!res.ok || !res.json) return [];
+  const json = res.json as YahooBarsJson;
+  const result = json.chart?.result?.[0];
+  const ts = result?.timestamp ?? [];
+  const closes = result?.indicators?.quote?.[0]?.close ?? [];
+  const out: LiveEquity1dBar[] = [];
+  for (let i = 0; i < ts.length; i++) {
+    const time = typeof ts[i] === "number" ? Math.floor(ts[i]!) : null;
+    const value = positive(closes[i]);
+    if (time == null || value == null) continue;
+    out.push({ time, value });
   }
+  return out;
 }
 
 /**
- * Live tip for an equity / ETF / index. Uses shared TTL cache.
- * `finsepaSymbol` may be a feel-test route (`TSLA_YAHOO`) or provider symbol (`GSPC.INDX`).
+ * Live tip for an equity / ETF. Uses shared TTL cache.
+ * Outside pre/RTH/AH, returns null (snapshot / EODHD own overnight) unless feel-test.
+ * When provider is `tiingo`, does **not** fall through to Yahoo (unauthorized for prod tip).
  */
 export async function getLiveEquityTip(finsepaSymbol: string): Promise<LiveEquityTip | null> {
   const route = finsepaSymbol.trim().toUpperCase();
@@ -108,24 +137,47 @@ export async function getLiveEquityTip(finsepaSymbol: string): Promise<LiveEquit
   const yahooSym = yahooSymbolForEquity(dataTicker);
   if (!yahooSym && provider === "yahoo") return null;
 
+  const feelTest = stockFeelTestApproach(route) != null;
+  const session = getUsEquityMarketSession(new Date());
+  if (!feelTest && session === "closed") {
+    yahooMetricsRecordSkippedClosedSession();
+    return null;
+  }
+
   const cacheKey = `live-tip|${provider}|${dataTicker}|${yahooSym ?? ""}`;
   return sharedLiveCacheGet(
     cacheKey,
     TIP_TTL_MS,
     async () => {
+      if (provider === "tiingo") {
+        if (!(await assertTiingoUpstreamOrSkip(dataTicker))) return null;
+        const tiingo = await fetchTiingoUsStockLiveQuote(dataTicker);
+        if (!tiingo) return null;
+        return {
+          price: tiingo.price,
+          previousClose: tiingo.previousClose,
+          quotedAtSec: tiingo.quotedAtSec,
+          source: "tiingo" as const,
+          stale: tiingo.stale,
+        };
+      }
       if (provider === "massive") {
         const massive = await fetchMassiveUsStockLiveQuote(dataTicker);
         if (massive) {
+          yahooMetricsRecordMassiveTip();
           return {
             price: massive.price,
             previousClose: massive.previousClose,
             quotedAtSec: massive.quotedAtSec,
             source: "massive" as const,
+            stale: false,
           };
         }
-        // Fall through to Yahoo if Massive is unset / fails.
+        yahooMetricsRecordYahooAfterMassive();
+        // Massive feel/env may fall through to Yahoo for rollback continuity.
       }
       if (!yahooSym) return null;
+      if (!(await assertYahooUpstreamOrSkip(yahooSym, "1d"))) return null;
       const yahoo = await fetchYahooChartLastQuote(yahooSym);
       if (!yahoo) return null;
       return {
@@ -133,13 +185,14 @@ export async function getLiveEquityTip(finsepaSymbol: string): Promise<LiveEquit
         previousClose: yahoo.previousClose,
         quotedAtSec: yahoo.quotedAtSec,
         source: "yahoo" as const,
+        stale: yahoo.stale,
       };
     },
     (v) => v != null && Number.isFinite(v.price) && v.price > 0,
   );
 }
 
-/** Yahoo extended-hours print (pre/AH header) — shared cache. */
+/** Yahoo extended-hours print (pre/AH header) — shares 1d chart JSON with tip. */
 export async function getLiveEquityExtendedHoursQuote(
   finsepaSymbol: string,
   now: Date = new Date(),
@@ -147,21 +200,50 @@ export async function getLiveEquityExtendedHoursQuote(
   const dataTicker = resolveStockDataTicker(finsepaSymbol);
   const yahooSym = yahooSymbolForEquity(dataTicker);
   if (!yahooSym) return null;
-  const session = Math.floor(now.getTime() / 60_000); // bucket by minute for cache key
+
+  const wall = getUsEquityMarketSession(now);
+  if (wall !== "pre" && wall !== "post") {
+    if (wall === "closed" && stockFeelTestApproach(finsepaSymbol) == null) {
+      yahooMetricsRecordSkippedClosedSession();
+      return null;
+    }
+  }
+
+  const sessionBucket = Math.floor(now.getTime() / 60_000);
   return sharedLiveCacheGet(
-    `live-ext|${yahooSym}|${session}`,
+    `live-ext|${yahooSym}|${sessionBucket}`,
     TIP_TTL_MS,
-    () => fetchYahooChartExtendedHoursQuote(yahooSym, now),
+    async () => {
+      if (!(await assertYahooUpstreamOrSkip(yahooSym, "1d"))) return null;
+      return fetchYahooChartExtendedHoursQuote(yahooSym, now);
+    },
     (v) => v != null && Number.isFinite(v.price) && v.price > 0,
   );
 }
 
 /**
- * Yahoo 1m includePrePost bars for multi-session / live 1D — shared ~30s cache.
- * Always Yahoo (Massive tip does not replace history).
+ * 1m includePrePost bars for multi-session / live 1D — shared ~30s cache.
+ * Tiingo provider / feel-test uses Tiingo 1m; otherwise Yahoo.
  */
 export async function getLiveEquity1dBars(finsepaSymbol: string): Promise<LiveEquity1dBar[]> {
-  const dataTicker = resolveStockDataTicker(finsepaSymbol);
+  const route = finsepaSymbol.trim().toUpperCase();
+  const dataTicker = resolveStockDataTicker(route);
+  const useTiingo =
+    stockFeelTestApproach(route) === "tiingo" || resolveLiveTipProvider(route) === "tiingo";
+
+  if (useTiingo) {
+    return sharedLiveCacheGet(
+      `live-1d-bars|tiingo|${dataTicker}`,
+      BARS_TTL_MS,
+      async () => {
+        if (!(await assertTiingoUpstreamOrSkip(dataTicker))) return [];
+        const { bars } = await fetchTiingo1mBars(dataTicker, { rangeDays: 5 });
+        return bars.map((b) => ({ time: b.time, value: b.close }));
+      },
+      (bars) => Array.isArray(bars) && bars.length > 0,
+    );
+  }
+
   const yahooSym = yahooSymbolForEquity(dataTicker);
   if (!yahooSym) return [];
   return sharedLiveCacheGet(

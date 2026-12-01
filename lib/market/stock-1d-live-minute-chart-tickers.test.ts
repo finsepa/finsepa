@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   isStock1DLiveMinuteChartTicker,
   STOCK_1D_LIVE_MINUTE_CHART_DEFAULT_TICKERS,
+  usesStock1DLiveWsMinutePipeline,
+  usesStock1DLiveWsPostMarketChart,
 } from "@/lib/market/stock-1d-live-minute-chart-tickers";
 
 test("live 1D allowlist covers ~48 mega-caps + core ETFs (EODHD WS budget after crypto carve-out)", () => {
@@ -64,4 +66,24 @@ test("live 1D allowlist covers ~48 mega-caps + core ETFs (EODHD WS budget after 
   assert.equal(isStock1DLiveMinuteChartTicker("MA"), true);
   assert.equal(isStock1DLiveMinuteChartTicker("GOOG"), false);
   assert.equal(isStock1DLiveMinuteChartTicker("SBUX"), false);
+});
+
+test("tip=tiingo disables equity WS minute pipeline for mapped symbols", () => {
+  const prev = process.env.LIVE_TIP_PROVIDER;
+  const prevPub = process.env.NEXT_PUBLIC_LIVE_TIP_PROVIDER;
+  process.env.LIVE_TIP_PROVIDER = "tiingo";
+  process.env.NEXT_PUBLIC_LIVE_TIP_PROVIDER = "tiingo";
+  try {
+    // Wednesday 2026-12-02 15:00 ET ≈ regular session
+    const rth = new Date("2026-12-02T20:00:00.000Z");
+    assert.equal(usesStock1DLiveWsMinutePipeline("AAPL", rth), false);
+    assert.equal(usesStock1DLiveWsPostMarketChart("AAPL", rth), false);
+    // Cash indices are not Tiingo-mapped — allowlist gate still applies (AAPL-only default list).
+    assert.equal(isStock1DLiveMinuteChartTicker("GSPC.INDX"), false);
+  } finally {
+    if (prev === undefined) delete process.env.LIVE_TIP_PROVIDER;
+    else process.env.LIVE_TIP_PROVIDER = prev;
+    if (prevPub === undefined) delete process.env.NEXT_PUBLIC_LIVE_TIP_PROVIDER;
+    else process.env.NEXT_PUBLIC_LIVE_TIP_PROVIDER = prevPub;
+  }
 });

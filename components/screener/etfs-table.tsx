@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { CompanyLogo } from "@/components/screener/company-logo";
 import { IntentPrefetchLink } from "@/components/layout/intent-prefetch-link";
+import { LiveDigitFlashText } from "@/components/chart/live-digit-flash-text";
 import { ChangeCaretIcon, ChangePct, formatSignedChangePct } from "@/components/screener/change-pct";
 import { IndicesTableSkeleton } from "@/components/markets/markets-skeletons";
 import { TABLE_END_ALIGNED_PAD_CLASS } from "@/components/screener/screener-table-pad";
@@ -31,14 +32,26 @@ function ChangeCell({ value }: { value: number | null }) {
   return <ChangePct value={value} />;
 }
 
-function ValueAndChangeCell({ value, change1D }: { value: number; change1D: number | null }) {
+function ValueAndChangeCell({
+  value,
+  change1D,
+  resetKey,
+}: {
+  value: number;
+  change1D: number | null;
+  resetKey: string;
+}) {
   const hasValue = Number.isFinite(value);
   const hasChange = change1D != null && Number.isFinite(change1D);
   const positive = (change1D ?? 0) >= 0;
   return (
     <div className="min-w-0 w-full text-right">
       <div className="min-w-0 w-full font-['Inter'] text-[14px] font-semibold leading-5 tabular-nums text-fg">
-        {hasValue ? formatValue(value) : "-"}
+        {hasValue ? (
+          <LiveDigitFlashText value={value} text={formatValue(value)} resetKey={resetKey} animate />
+        ) : (
+          "-"
+        )}
       </div>
       <div
         className={cn(
@@ -168,7 +181,7 @@ export function EtfsTable({
                         </div>
                       </div>
                       <div className="block sm:hidden">
-                        <ValueAndChangeCell value={r.value} change1D={r.change1D} />
+                        <ValueAndChangeCell value={r.value} change1D={r.change1D} resetKey={wlKey} />
                       </div>
                       <div
                         className={cn(
@@ -176,7 +189,16 @@ export function EtfsTable({
                           "font-['Inter'] text-[14px] font-normal leading-5 tabular-nums text-fg",
                         )}
                       >
-                        {formatValue(r.value)}
+                        {Number.isFinite(r.value) ? (
+                          <LiveDigitFlashText
+                            value={r.value}
+                            text={formatValue(r.value)}
+                            resetKey={wlKey}
+                            animate
+                          />
+                        ) : (
+                          "-"
+                        )}
                       </div>
                       <div className={desktopNumericCellClass}>
                         <ChangeCell value={r.change1D} />

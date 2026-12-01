@@ -470,7 +470,12 @@ function PortfolioHoldingsTableInner({
             const right = (
               <div className="min-w-0 text-right">
                 <div className="font-['Inter'] text-[14px] font-semibold leading-5 tabular-nums text-fg">
-                  {usd0.format(h.currentValue)}
+                  <LiveDigitFlashText
+                    value={h.currentValue}
+                    text={usd0.format(h.currentValue)}
+                    resetKey={h.symbol}
+                    animate
+                  />
                 </div>
                 <div
                   className={cn(
@@ -661,7 +666,8 @@ function PortfolioHoldingsTableInner({
                         <LiveDigitFlashText
                           value={h.marketPrice}
                           text={formatPortfolioUsdPerUnit(h.marketPrice)}
-                          animate={assetKind === "crypto"}
+                          resetKey={h.symbol}
+                          animate
                         />
                       </div>
                       <div
@@ -671,7 +677,12 @@ function PortfolioHoldingsTableInner({
                         )}
                       >
                         <div className="font-['Inter'] text-[14px] font-semibold leading-5 tabular-nums text-fg">
-                          {usd0.format(h.currentValue)}
+                          <LiveDigitFlashText
+                            value={h.currentValue}
+                            text={usd0.format(h.currentValue)}
+                            resetKey={h.symbol}
+                            animate
+                          />
                         </div>
                         <div className="text-[12px] font-normal leading-4 tabular-nums text-fg-muted">
                           {formatSharesWithUnit(h.shares, h.symbol)}

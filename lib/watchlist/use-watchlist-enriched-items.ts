@@ -15,9 +15,41 @@ import { isWatchlistTickerWatched } from "@/lib/watchlist/normalize-storage-key"
 import { useWatchlist } from "@/lib/watchlist/use-watchlist-client";
 import { findCryptoLiveQuote, overlayCryptoLiveQuote } from "@/lib/market/crypto-live-quotes-shared";
 import { useCryptoLiveQuotes } from "@/lib/market/use-crypto-live-quotes";
+import {
+  equityLiveChangePct,
+  findEquityLiveQuote,
+  type EquityLiveQuote,
+} from "@/lib/market/equity-live-quotes-shared";
+import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
 function itemStillWatched(item: WatchlistEnrichedItem, watched: Set<string>): boolean {
   return isWatchlistTickerWatched(watched, item.storageKey);
+}
+
+/** Infer prior close from enrich 1D % so live tip can refresh without Yahoo chartPreviousClose. */
+function priorCloseFromWatchlistRow(row: WatchlistEnrichedItem): number | null {
+  const price = row.price;
+  const pct = row.pct1d;
+  if (price == null || !Number.isFinite(price) || price <= 0) return null;
+  if (pct == null || !Number.isFinite(pct) || pct <= -100) return null;
+  const prior = price / (1 + pct / 100);
+  return Number.isFinite(prior) && prior > 0 ? prior : null;
+}
+
+function overlayEquityWatchlistQuote(
+  row: WatchlistEnrichedItem,
+  quote: EquityLiveQuote | null,
+): WatchlistEnrichedItem {
+  // Never present stale last-good as a live watchlist print.
+  if (!quote || quote.stale) return row;
+  const prior = quote.previousClose ?? priorCloseFromWatchlistRow(row);
+  const pct = equityLiveChangePct(quote.price, prior);
+  return {
+    ...row,
+    price: quote.price,
+    pct1d: pct ?? row.pct1d,
+  };
 }
 
 function mergeWatchlistQuotes(
@@ -201,14 +233,44 @@ export function useWatchlistEnrichedItems(options: UseWatchlistEnrichedItemsOpti
 
   const hasCrypto = useMemo(() => items.some((r) => r.kind === "crypto"), [items]);
   const liveQuotes = useCryptoLiveQuotes(enabled && hasCrypto);
+
+  const [equityLiveEnabled, setEquityLiveEnabled] = useState(
+    () => getUsEquityMarketSession(new Date()) !== "closed",
+  );
+  useEffect(() => {
+    if (!enabled) return;
+    const tick = () => setEquityLiveEnabled(getUsEquityMarketSession(new Date()) !== "closed");
+    tick();
+    const id = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(id);
+  }, [enabled]);
+
+  const equityLiveSymbols = useMemo(() => {
+    const out: string[] = [];
+    for (const r of items) {
+      if (r.kind !== "stock" && r.kind !== "index") continue;
+      const sym = (r.symbol || r.storageKey).trim().toUpperCase();
+      if (sym) out.push(sym);
+    }
+    return out;
+  }, [items]);
+  const equityLiveQuotes = useEquityLiveQuotes(
+    enabled && equityLiveEnabled && equityLiveSymbols.length > 0,
+    equityLiveSymbols,
+  );
+
   const liveItems = useMemo(() => {
-    if (!liveQuotes) return items;
-    return items.map((r) =>
-      r.kind === "crypto"
-        ? overlayCryptoLiveQuote(r, findCryptoLiveQuote(liveQuotes, r.storageKey || r.symbol), "pct1d")
-        : r,
-    );
-  }, [items, liveQuotes]);
+    return items.map((r) => {
+      if (r.kind === "crypto") {
+        return liveQuotes
+          ? overlayCryptoLiveQuote(r, findCryptoLiveQuote(liveQuotes, r.storageKey || r.symbol), "pct1d")
+          : r;
+      }
+      if (!equityLiveEnabled || !equityLiveQuotes) return r;
+      if (r.kind !== "stock" && r.kind !== "index") return r;
+      return overlayEquityWatchlistQuote(r, findEquityLiveQuote(equityLiveQuotes, r.symbol || r.storageKey));
+    });
+  }, [items, liveQuotes, equityLiveEnabled, equityLiveQuotes]);
 
   const stocks = useMemo(
     () => sortEnrichedItemsByTickerOrder(liveItems.filter((r) => r.kind === "stock"), watchedTickers),

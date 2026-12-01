@@ -1,16 +1,22 @@
 /** Shared client/server types for `GET /api/equities/live-quotes` (crypto-style tip batch). */
 
-export type EquityLiveQuoteSource = "yahoo" | "massive";
+export type EquityLiveQuoteSource = "yahoo" | "massive" | "tiingo";
 
 export type EquityLiveQuote = {
   price: number;
   previousClose: number | null;
   source: EquityLiveQuoteSource;
+  /** Last-good / circuit fallback — not a fresh upstream print. */
+  stale: boolean;
+  quotedAtSec: number | null;
 };
 
 export type EquityLiveQuotesPayload = {
   asOfSec: number;
-  quotes: Record<string, { p: number; o: number | null; s: EquityLiveQuoteSource }>;
+  quotes: Record<
+    string,
+    { p: number; o: number | null; s: EquityLiveQuoteSource; stale?: boolean; t?: number | null }
+  >;
 };
 
 export function equityLiveChangePct(price: number, previousClose: number | null | undefined): number | null {
@@ -25,7 +31,13 @@ export function equityLiveQuotesToPayload(
 ): EquityLiveQuotesPayload {
   const out: EquityLiveQuotesPayload["quotes"] = {};
   for (const [sym, q] of Object.entries(quotes)) {
-    out[sym] = { p: q.price, o: q.previousClose, s: q.source };
+    out[sym] = {
+      p: q.price,
+      o: q.previousClose,
+      s: q.source,
+      stale: q.stale || undefined,
+      t: q.quotedAtSec,
+    };
   }
   return { asOfSec, quotes: out };
 }
@@ -36,7 +48,13 @@ export function equityLiveQuotesFromPayload(
   const out: Record<string, EquityLiveQuote> = {};
   for (const [sym, q] of Object.entries(payload.quotes ?? {})) {
     if (!q || !Number.isFinite(q.p) || q.p <= 0) continue;
-    out[sym] = { price: q.p, previousClose: q.o ?? null, source: q.s };
+    out[sym] = {
+      price: q.p,
+      previousClose: q.o ?? null,
+      source: q.s,
+      stale: q.stale === true,
+      quotedAtSec: typeof q.t === "number" && Number.isFinite(q.t) ? q.t : null,
+    };
   }
   return out;
 }

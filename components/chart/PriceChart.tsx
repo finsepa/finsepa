@@ -147,6 +147,7 @@ import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session"
 import { baselineRelativeGradientEnabled } from "@/lib/chart/baseline-relative-gradient";
 import {
   accentAreaGradientColors,
+  baselineSessionDayFillColors,
   baselineUpDownFillColors,
   holdingsAreaUnderlayColors,
   holdingsQuarterBandFill,
@@ -856,15 +857,22 @@ function overviewBaselineOptions(
   open: number,
   variant: "bright" | "dim",
   lightweight = false,
-  relativeGradient = false,
+  _relativeGradient = false,
   /** Crypto asset charts: hide the colored last-price axis tag (header shows live price). */
   hideLastValueTag = false,
+  /**
+   * Tip vs prior-close (Robinhood-style): whole 1D line/fill one color.
+   * Avoids red “below open” blotches on an otherwise green day (and vice versa).
+   */
+  sessionAboveOpen = true,
 ) {
-  // Dual green/red about `open` — sparkline above the dash is green, below is red.
-  const fills = baselineUpDownFillColors(variant);
+  const fills = baselineSessionDayFillColors(sessionAboveOpen, variant);
+  const sessionColor = resolveFsColor(sessionAboveOpen ? "--fs-up" : "--fs-down");
   const base = {
     baseValue: { type: "price" as const, price: open },
-    relativeGradient: relativeGradient && !lightweight,
+    // Session-day single hue: fade under the line (pane-absolute). relativeGradient + a
+    // prior-close base that only exists in another phase leaves a flat band under the tip.
+    relativeGradient: false,
     lineWidth: 2 as const,
     // Straight segments — Curved over-smooths dense 1D / live ticks.
     lineType: LineType.Simple,
@@ -886,7 +894,7 @@ function overviewBaselineOptions(
       ...fills,
       crosshairMarkerVisible: !lightweight,
       crosshairMarkerRadius: 5,
-      crosshairMarkerBorderColor: resolveFsColor("--fs-up"),
+      crosshairMarkerBorderColor: sessionColor,
       crosshairMarkerBackgroundColor: chartMarkerDiscFillColor(),
       crosshairMarkerBorderWidth: 2,
     };
@@ -899,7 +907,7 @@ function overviewBaselineOptions(
     // Multi-session: keep the hover disc on overnight/pre when scrubbing the dim segment.
     crosshairMarkerVisible: !lightweight,
     crosshairMarkerRadius: 5,
-    crosshairMarkerBorderColor: resolveFsColor("--fs-up"),
+    crosshairMarkerBorderColor: sessionColor,
     crosshairMarkerBackgroundColor: chartMarkerDiscFillColor(),
     crosshairMarkerBorderWidth: 2,
   };
@@ -1205,6 +1213,7 @@ export function PriceChart({
     relGrad: boolean;
     hideBottomFill: boolean;
     hideTopFill: boolean;
+    sessionAboveOpen: boolean;
     autoscaleWithPrior: (original: () => AutoscaleInfo | null) => AutoscaleInfo | null;
   } | null>(null);
   const pointsRef = useRef<StockChartPoint[]>([]);
@@ -2482,17 +2491,20 @@ export function PriceChart({
     };
 
     /**
-     * Hover marker only — green/red vs baseline for the point under the cursor.
-     * Never touch the tip series' last-price dashed line (that stays on the live tip).
+     * Hover marker — same session color as the tip (vs prior close), not the scrubbed print.
+     * Keeps a green day from flashing red when scrubbing an early dip below the open dash.
      */
-    const syncHoverMarkerColor = (series: MainPriceSeries, value: number) => {
+    const syncHoverMarkerColor = (series: MainPriceSeries, _value: number) => {
       const opts = series.options() as {
         baseValue?: { price?: number };
         crosshairMarkerBorderColor?: string;
       };
       const base = opts.baseValue?.price;
       if (typeof base !== "number" || !Number.isFinite(base)) return;
-      const color = resolveFsColor(value >= base ? "--fs-up" : "--fs-down");
+      const tipVal = pointsRef.current.at(-1)?.value;
+      const sessionVal =
+        tipVal != null && Number.isFinite(tipVal) ? tipVal : _value;
+      const color = resolveFsColor(sessionVal >= base ? "--fs-up" : "--fs-down");
       if (opts.crosshairMarkerBorderColor === color) return;
       series.applyOptions({ crosshairMarkerBorderColor: color });
     };
@@ -3521,6 +3533,7 @@ export function PriceChart({
     const ensureOverviewSingleSeries = (
       open: number,
       relGrad: boolean,
+      sessionAboveOpen: boolean,
     ): ISeriesApi<"Baseline"> => {
       if (splitSeriesBundleRef.current) {
         removeSplitBundle();
@@ -3537,6 +3550,7 @@ export function PriceChart({
           isTouchLikeChartDevice(),
           relGrad,
           kindRef.current === "crypto",
+          sessionAboveOpen,
         ),
       );
       seriesRef.current = s;
@@ -3619,6 +3633,12 @@ export function PriceChart({
       markersRef.current?.setMarkers([]);
       return;
     }
+
+    const tipForSessionColor = valuedLineData.at(-1)?.value;
+    const sessionAboveOpen =
+      tipForSessionColor != null && Number.isFinite(tipForSessionColor)
+        ? tipForSessionColor >= open
+        : true;
 
     if (holdingsStyle) {
       overviewInBarMarkersRef.current = null;
@@ -3744,14 +3764,18 @@ export function PriceChart({
 
     // Baseline fills shade the whole band past the base; with a prior-close base the session can sit entirely
     // on one side, which would paint an empty red/green strip — hide the side the line never reaches.
+    // Session-day color: also hide the unused side from tip vs open so overnight dips below the
+    // dash don't paint a second fill under a green tip (flat relativeGradient band).
     let sessionMin = Infinity;
     let sessionMax = -Infinity;
     for (const p of valuedLineData) {
       if (p.value < sessionMin) sessionMin = p.value;
       if (p.value > sessionMax) sessionMax = p.value;
     }
-    const hideBottomFill = prevCloseBase != null && sessionMin >= prevCloseBase;
-    const hideTopFill = prevCloseBase != null && sessionMax <= prevCloseBase;
+    const hideBottomFill =
+      sessionAboveOpen || (prevCloseBase != null && sessionMin >= prevCloseBase);
+    const hideTopFill =
+      !sessionAboveOpen || (prevCloseBase != null && sessionMax <= prevCloseBase);
 
     const autoscaleWithPrior = (original: () => AutoscaleInfo | null) => {
       const info = original();
@@ -3799,6 +3823,7 @@ export function PriceChart({
               isTouchLikeChartDevice(),
               isLatest ? relGrad : false,
               kindRef.current === "crypto",
+              sessionAboveOpen,
             ),
           );
           byPhase.set(row.phase, phaseSeries);
@@ -3848,6 +3873,7 @@ export function PriceChart({
         relGrad,
         hideBottomFill,
         hideTopFill,
+        sessionAboveOpen,
         autoscaleWithPrior: () => frozenAutoscale(),
       };
 
@@ -3868,6 +3894,7 @@ export function PriceChart({
             isTouchLikeChartDevice(),
             variant === "bright" ? opts.relGrad : false,
             kindRef.current === "crypto",
+            opts.sessionAboveOpen,
           ),
           // Tip keeps axis badge + last-price dashed line even when another phase is bright.
           lastValueVisible: isTip && !isTouchLikeChartDevice(),
@@ -3890,17 +3917,17 @@ export function PriceChart({
         });
       };
 
-      /** Hover: dual up/down fills + baseValue — sparkline flips green/red about the open dash. */
+      /** Hover: keep tip-vs-open session color (no dual flip / relativeGradient band). */
       const paintPhaseColorsOnly = (
         phaseSeries: ISeriesApi<"Baseline">,
         variant: "bright" | "dim",
       ) => {
         const opts = multiSessionPaintOptsRef.current!;
-        const fills = baselineUpDownFillColors(variant);
+        const fills = baselineSessionDayFillColors(opts.sessionAboveOpen, variant);
         phaseSeries.applyOptions({
           baseValue: { type: "price", price: opts.open },
           ...fills,
-          relativeGradient: variant === "bright" && opts.relGrad,
+          relativeGradient: false,
           ...(opts.hideBottomFill
             ? { bottomFillColor1: "rgba(0,0,0,0)", bottomFillColor2: "rgba(0,0,0,0)" }
             : {}),
@@ -3947,7 +3974,7 @@ export function PriceChart({
       applyMultiSessionHighlightRef.current = applyPhaseHighlight;
     } else {
       removeSplitBundle();
-      single = ensureOverviewSingleSeries(open, relGrad);
+      single = ensureOverviewSingleSeries(open, relGrad, sessionAboveOpen);
       markers = markersRef.current;
       if (!markers) return;
 
@@ -3958,6 +3985,7 @@ export function PriceChart({
           isTouchLikeChartDevice(),
           relGrad,
           kindRef.current === "crypto",
+          sessionAboveOpen,
         ),
         // Live ticks re-apply options mid-hover: keep tip + dashed last-price line colors.
         crosshairMarkerBorderColor: single.options().crosshairMarkerBorderColor,

@@ -12,6 +12,8 @@ import {
 } from "@/lib/market/eodhd-us-quote-delayed";
 import { fetchMassiveUsStockLiveQuote } from "@/lib/market/massive-us-stock-snapshot";
 import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
+import { usesTiingoLiveStockSpot } from "@/lib/market/tiingo-live-tickers";
+import { fetchTiingoUsStockLiveQuote } from "@/lib/market/tiingo-us-stock-snapshot";
 import {
   getLiveEquityExtendedHoursQuote,
   resolveLiveTipProvider,
@@ -352,6 +354,7 @@ async function resolveAllowlistExtendedHoursLive(
 
   const tipProvider = resolveLiveTipProvider(sym);
   const wantMassive = usesMassiveLiveStockSpot(sym) || (usesYahooLiveStockSpot(sym) && tipProvider === "massive");
+  const wantTiingo = usesTiingoLiveStockSpot(sym) || tipProvider === "tiingo";
   const wantYahoo = usesYahooLiveStockSpot(sym) || tipProvider === "yahoo";
 
   if (wantMassive) {
@@ -382,6 +385,29 @@ async function resolveAllowlistExtendedHoursLive(
           timeSec: stampIsExt ? q.quotedAtSec : Math.floor(now.getTime() / 1000),
           session,
           regularMarketPrice: q.dayClose,
+          previousClose: q.previousClose,
+        };
+      }
+    }
+  }
+
+  if (wantTiingo) {
+    const q = await fetchTiingoUsStockLiveQuote(dataTicker);
+    if (q) {
+      const fromStamp = inferExtendedHoursSessionFromEthTime(q.quotedAtSec, now);
+      const stampIsExt = isExtendedHoursQuoteTimeSec(q.quotedAtSec);
+      let session: "pre" | "post" | null = null;
+      if (wall === "pre" || wall === "post") {
+        session = stampIsExt || Math.abs(q.price - (q.previousClose ?? q.price)) >= 0.0001 ? wall : null;
+      } else if (wall === "closed" && stampIsExt) {
+        session = fromStamp;
+      }
+      if (session) {
+        return {
+          price: q.price,
+          timeSec: stampIsExt ? q.quotedAtSec : Math.floor(now.getTime() / 1000),
+          session,
+          regularMarketPrice: null,
           previousClose: q.previousClose,
         };
       }

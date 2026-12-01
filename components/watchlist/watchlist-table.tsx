@@ -65,10 +65,12 @@ function PriceAndChangeCell({
   price,
   change1D,
   kind,
+  resetKey,
 }: {
   price: number | null;
   change1D: number | null;
   kind: "stock" | "crypto" | "index" | "forex";
+  resetKey: string;
 }) {
   const hasPrice = price != null && Number.isFinite(price);
   const hasChange = change1D != null && Number.isFinite(change1D);
@@ -81,7 +83,12 @@ function PriceAndChangeCell({
         }`}
       >
         {hasPrice ? (
-          <LiveDigitFlashText value={price} text={formatPrice(price, kind)} animate={kind === "crypto"} />
+          <LiveDigitFlashText
+            value={price}
+            text={formatPrice(price, kind)}
+            resetKey={resetKey}
+            animate
+          />
         ) : (
           "-"
         )}
@@ -292,7 +299,12 @@ function WatchlistTableRow({
             </div>
 
             <div className={cn("block sm:hidden", TABLE_END_ALIGNED_PAD_CLASS)}>
-              <PriceAndChangeCell price={row.price} change1D={row.pct1d} kind={row.kind} />
+              <PriceAndChangeCell
+                price={row.price}
+                change1D={row.pct1d}
+                kind={row.kind}
+                resetKey={row.storageKey || row.symbol}
+              />
             </div>
 
             <div
@@ -305,7 +317,8 @@ function WatchlistTableRow({
               <LiveDigitFlashText
                 value={row.price}
                 text={formatPrice(row.price, row.kind)}
-                animate={row.kind === "crypto"}
+                resetKey={row.storageKey || row.symbol}
+                animate
               />
             </div>
 

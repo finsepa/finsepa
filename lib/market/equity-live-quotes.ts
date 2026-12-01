@@ -1,8 +1,12 @@
 import "server-only";
 
 import { MARKET_INDICES_TODAY } from "@/lib/screener/indices-config";
-import { getLiveEquityTip } from "@/lib/market/live-equity-tip-provider";
+import { getLiveEquityTip, resolveLiveTipProvider } from "@/lib/market/live-equity-tip-provider";
 import type { EquityLiveQuote } from "@/lib/market/equity-live-quotes-shared";
+import { isTiingoUpstreamEnabled } from "@/lib/market/provider-runtime-controls";
+import { fetchTiingoSnapshotQuotes } from "@/lib/market/tiingo-http";
+import { tiingoMetricsRecordKillSwitchSkip } from "@/lib/market/tiingo-metrics";
+import { logTiingoHttpEvent } from "@/lib/market/tiingo-structured-log";
 import { yahooLiveIndicesWildcardEnabled, yahooLiveIndexTickers } from "@/lib/market/yahoo-live-indices";
 import {
   yahooLiveStocksWildcardEnabled,
@@ -42,7 +46,6 @@ export function equityLiveQuoteBatchSymbols(extraSymbols?: readonly string[]): s
     out.push(s);
   };
 
-  // Always seed the four equity index cards (+ VIX on the strip when present).
   for (const row of MARKET_INDICES_TODAY) add(row.eodhdSymbol);
   for (const s of YAHOO_LIVE_CARD_INDICES) add(s);
 
@@ -53,7 +56,6 @@ export function equityLiveQuoteBatchSymbols(extraSymbols?: readonly string[]): s
   if (!yahooLiveStocksWildcardEnabled()) {
     for (const s of yahooLiveStockTickers()) add(s);
   } else {
-    // Asset pages are wildcard; tip-batch still starts from mega-caps + SPY/QQQ.
     for (const s of YAHOO_LIVE_STOCK_DEFAULT_TICKERS) add(s);
   }
 
@@ -63,8 +65,9 @@ export function equityLiveQuoteBatchSymbols(extraSymbols?: readonly string[]): s
 }
 
 /**
- * Shared tip quotes for screener/mobile — one Yahoo/Massive pass per symbol per tip TTL.
- * `extraSymbols` = currently visible screener rows (capped with the default set).
+ * Shared tip quotes for screener/mobile.
+ * When `LIVE_TIP_PROVIDER=tiingo`, uses one Tiingo 24x5 batch (≤80) and fills the tip cache.
+ * Otherwise keeps per-symbol tip providers (Yahoo/Massive) with sharedLiveCache.
  */
 export async function getEquityLiveQuotesBatch(extraSymbols?: readonly string[]): Promise<{
   quotes: Record<string, EquityLiveQuote>;
@@ -72,6 +75,39 @@ export async function getEquityLiveQuotesBatch(extraSymbols?: readonly string[])
 }> {
   const symbols = equityLiveQuoteBatchSymbols(extraSymbols);
   const quotes: Record<string, EquityLiveQuote> = {};
+  const provider = resolveLiveTipProvider();
+
+  if (provider === "tiingo") {
+    if (!(await isTiingoUpstreamEnabled())) {
+      tiingoMetricsRecordKillSwitchSkip();
+      logTiingoHttpEvent({
+        ok: false,
+        stale: false,
+        fromCache: false,
+        status: null,
+        bucket: "kill_switch",
+        kind: "batch",
+        latencyMs: null,
+        bytes: null,
+        symbol: null,
+        tickerCount: symbols.length,
+        killSwitch: true,
+      });
+      return { quotes, asOfSec: Math.floor(Date.now() / 1000) };
+    }
+    const map = await fetchTiingoSnapshotQuotes(symbols);
+    for (const [sym, q] of map) {
+      quotes[sym] = {
+        price: q.price,
+        previousClose: q.previousClose,
+        source: "tiingo",
+        stale: q.stale,
+        quotedAtSec: q.quotedAtSec,
+      };
+    }
+    return { quotes, asOfSec: Math.floor(Date.now() / 1000) };
+  }
+
   await Promise.all(
     symbols.map(async (sym) => {
       const tip = await getLiveEquityTip(sym);
@@ -80,6 +116,8 @@ export async function getEquityLiveQuotesBatch(extraSymbols?: readonly string[])
         price: tip.price,
         previousClose: tip.previousClose,
         source: tip.source,
+        stale: tip.stale,
+        quotedAtSec: tip.quotedAtSec,
       };
     }),
   );

@@ -154,6 +154,9 @@ import {
 import { cryptoRouteBase } from "@/lib/crypto/crypto-symbol-base";
 import { findCryptoLiveQuote } from "@/lib/market/crypto-live-quotes-shared";
 import { useCryptoLiveQuotes } from "@/lib/market/use-crypto-live-quotes";
+import { findEquityLiveQuote } from "@/lib/market/equity-live-quotes-shared";
+import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import { isPortfolioCryptoSymbol } from "@/lib/portfolio/portfolio-crypto-symbol";
 
 /** Default portfolio; created when the user deletes the last one. */
@@ -1717,12 +1720,17 @@ export function PortfolioWorkspaceProvider({
       if (!Object.keys(cleaned).length) return;
 
       setHoldingsByPortfolioId((prev) => {
+        let changed = false;
         const next: Record<string, PortfolioHolding[]> = { ...prev };
         for (const [pid, holds] of Object.entries(prev)) {
           if (!holds.length) continue;
-          next[pid] = applyLivePricesToHoldings(holds, cleaned);
+          const updated = applyLivePricesToHoldings(holds, cleaned);
+          if (updated.some((h, i) => h !== holds[i])) {
+            next[pid] = updated;
+            changed = true;
+          }
         }
-        return next;
+        return changed ? next : prev;
       });
 
       const ledger = appliedLedgerFingerprintRef.current;
@@ -1743,7 +1751,7 @@ export function PortfolioWorkspaceProvider({
     [quoteSessionKey],
   );
 
-  /** Crypto holdings tick from the shared exchange poller (stocks keep their 3-minute quote refresh). */
+  /** Crypto holdings tick from the shared exchange poller; equities overlay Yahoo tips in session. */
   const cryptoHoldingSymbolsKey = useMemo(() => {
     const syms = new Set<string>();
     for (const holds of Object.values(holdingsByPortfolioId)) {
@@ -1754,7 +1762,36 @@ export function PortfolioWorkspaceProvider({
     }
     return [...syms].sort().join(",");
   }, [holdingsByPortfolioId]);
+  const equityHoldingSymbolsKey = useMemo(() => {
+    const syms = new Set<string>();
+    for (const holds of Object.values(holdingsByPortfolioId)) {
+      for (const h of holds) {
+        const sym = h.symbol.trim().toUpperCase();
+        if (sym && !isPortfolioCryptoSymbol(sym)) syms.add(sym);
+      }
+    }
+    return [...syms].sort().join(",");
+  }, [holdingsByPortfolioId]);
+  const equityHoldingSymbols = useMemo(
+    () => (equityHoldingSymbolsKey ? equityHoldingSymbolsKey.split(",") : []),
+    [equityHoldingSymbolsKey],
+  );
+  const [equityLiveEnabled, setEquityLiveEnabled] = useState(
+    () => getUsEquityMarketSession(new Date()) !== "closed",
+  );
+  useEffect(() => {
+    const tick = () => setEquityLiveEnabled(getUsEquityMarketSession(new Date()) !== "closed");
+    tick();
+    const id = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
   const liveCryptoQuotes = useCryptoLiveQuotes(cryptoHoldingSymbolsKey.length > 0);
+  const liveEquityQuotes = useEquityLiveQuotes(
+    equityLiveEnabled && equityHoldingSymbolsKey.length > 0,
+    equityHoldingSymbols,
+  );
+  const lastAppliedCryptoPricesFpRef = useRef("");
+  const lastAppliedEquityPricesFpRef = useRef("");
   useEffect(() => {
     if (!liveCryptoQuotes || !cryptoHoldingSymbolsKey) return;
     const prices: Record<string, number> = {};
@@ -1762,8 +1799,32 @@ export function PortfolioWorkspaceProvider({
       const q = findCryptoLiveQuote(liveCryptoQuotes, cryptoRouteBase(sym));
       if (q) prices[sym] = q.price;
     }
+    if (!Object.keys(prices).length) return;
+    const fp = Object.keys(prices)
+      .sort()
+      .map((sym) => `${sym}:${prices[sym]}`)
+      .join("|");
+    if (fp === lastAppliedCryptoPricesFpRef.current) return;
+    lastAppliedCryptoPricesFpRef.current = fp;
     applySymbolMarketPrices(prices, { refreshQuoteSession: false });
   }, [liveCryptoQuotes, cryptoHoldingSymbolsKey, applySymbolMarketPrices]);
+  useEffect(() => {
+    if (!equityLiveEnabled || !liveEquityQuotes || !equityHoldingSymbolsKey) return;
+    const prices: Record<string, number> = {};
+    for (const sym of equityHoldingSymbolsKey.split(",")) {
+      const q = findEquityLiveQuote(liveEquityQuotes, sym);
+      // Never apply stale last-good as a live portfolio mark.
+      if (q && !q.stale) prices[sym] = q.price;
+    }
+    if (!Object.keys(prices).length) return;
+    const fp = Object.keys(prices)
+      .sort()
+      .map((sym) => `${sym}:${prices[sym]}`)
+      .join("|");
+    if (fp === lastAppliedEquityPricesFpRef.current) return;
+    lastAppliedEquityPricesFpRef.current = fp;
+    applySymbolMarketPrices(prices, { refreshQuoteSession: false });
+  }, [equityLiveEnabled, liveEquityQuotes, equityHoldingSymbolsKey, applySymbolMarketPrices]);
 
   /** Continuous-price ledger repair (strip auto CA splits / reverse as-traded heals). Silent. */
   const stockSplitsFpRef = useRef(new Map<string, string>());

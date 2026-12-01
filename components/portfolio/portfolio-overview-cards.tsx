@@ -18,7 +18,7 @@ import { usePortfolioWorkspace } from "@/components/portfolio/portfolio-workspac
 import { MOBILE_ELEVATED_CARD_CLASS } from "@/components/design-system/card-surface-styles";
 import { tooltipSurfaceClassName } from "@/components/design-system/tooltip-surface-styles";
 import type { PortfolioHolding, PortfolioTransaction } from "@/components/portfolio/portfolio-types";
-import { ChangePctParen } from "@/components/screener/change-pct";
+import { ChangeCaretIcon } from "@/components/screener/change-pct";
 import {
   lifetimeEquityProfitPct,
   netCashUsd,
@@ -36,9 +36,12 @@ import {
 } from "@/lib/portfolio/realized-pnl-from-trades";
 import type { StockPerformance } from "@/lib/market/stock-performance-types";
 import { cn } from "@/lib/utils";
+import { LiveDigitFlashText } from "@/components/chart/live-digit-flash-text";
 import { cryptoRouteBase } from "@/lib/crypto/crypto-symbol-base";
 import { findCryptoLiveQuote } from "@/lib/market/crypto-live-quotes-shared";
+import { findEquityLiveQuote } from "@/lib/market/equity-live-quotes-shared";
 import { getCryptoLiveQuotesSnapshot } from "@/lib/market/use-crypto-live-quotes";
+import { getEquityLiveQuotesSnapshot } from "@/lib/market/use-equity-live-quotes";
 import { isPortfolioCryptoSymbol } from "@/lib/portfolio/portfolio-crypto-symbol";
 
 const SPY_BENCHMARK = "SPY";
@@ -70,12 +73,22 @@ function PctWithCaret({
   caretSize?: number;
 }) {
   const positive = value >= 0;
+  // Already text-up / text-down — no LiveDigitFlashText (that flash returns to --fs-fg).
   return (
-    <ChangePctParen
-      value={value}
-      caretSize={caretSize}
-      className={cn(positive ? "text-up" : "text-down", className)}
-    />
+    <span
+      className={cn(
+        "inline-flex items-baseline gap-0.5 tabular-nums",
+        positive ? "text-up" : "text-down",
+        className,
+      )}
+    >
+      <ChangeCaretIcon
+        direction={positive ? "up" : "down"}
+        size={caretSize}
+        className="self-center"
+      />
+      <span className="whitespace-nowrap">{`${pctFmt.format(Math.abs(value))}%`}</span>
+    </span>
   );
 }
 /** Matches elevated card chrome; 16px inset (denser than 20px multichart panels). */
@@ -267,12 +280,18 @@ function PortfolioOverviewCardsInner({
     (performanceBySymbol: Record<string, StockPerformance | null>) => {
       const prices: Record<string, number> = {};
       const liveCrypto = getCryptoLiveQuotesSnapshot();
+      const liveEquity = getEquityLiveQuotesSnapshot();
       for (const [sym, perf] of Object.entries(performanceBySymbol)) {
-        // A cached overview payload can be minutes old; never let it override a live crypto mark.
-        if (isPortfolioCryptoSymbol(sym) && findCryptoLiveQuote(liveCrypto, cryptoRouteBase(sym))) continue;
+        const upper = sym.trim().toUpperCase();
+        // Cached overview can be minutes old — never override a fresh live tip.
+        if (isPortfolioCryptoSymbol(upper) && findCryptoLiveQuote(liveCrypto, cryptoRouteBase(upper))) {
+          continue;
+        }
+        const equityTip = findEquityLiveQuote(liveEquity, upper);
+        if (equityTip && !equityTip.stale) continue;
         const px = perf?.price;
         if (typeof px === "number" && Number.isFinite(px) && px > 0) {
-          prices[sym.trim().toUpperCase()] = px;
+          prices[upper] = px;
         }
       }
       applySymbolMarketPrices(prices);
@@ -444,14 +463,29 @@ function PortfolioOverviewCardsInner({
     };
   }, [transactions]);
 
+  /**
+   * Live Dietz from ledger + tip-marked NAV. Prefer this over the one-shot
+   * benchmark-compare portfolioPct so Value ticks also move TWR / Ahead of S&P.
+   * S&P return stays from the API (doesn’t change on equity tip polls).
+   */
   const timeWeightedReturnPct = useMemo(() => {
+    const live = inceptionTimeWeightedReturnPct(transactions, netWorth);
+    if (live != null && Number.isFinite(live)) return live;
     const fromApi = benchmarkCompare?.portfolioPct;
-    if (fromApi != null && Number.isFinite(fromApi)) return fromApi;
-    // Client Dietz (cash-flow ledger + current NAV) — same formula as public listings /
-    // chart inception path. Used when benchmark-compare is slow/fails on large imports.
-    return inceptionTimeWeightedReturnPct(transactions, netWorth);
-  }, [benchmarkCompare?.portfolioPct, transactions, netWorth]);
-  const aheadOfSpyPct = benchmarkCompare?.aheadPct ?? null;
+    return fromApi != null && Number.isFinite(fromApi) ? fromApi : null;
+  }, [transactions, netWorth, benchmarkCompare?.portfolioPct]);
+  const aheadOfSpyPct = useMemo(() => {
+    const bench = benchmarkCompare?.benchmarkPct;
+    if (
+      timeWeightedReturnPct != null &&
+      Number.isFinite(timeWeightedReturnPct) &&
+      bench != null &&
+      Number.isFinite(bench)
+    ) {
+      return timeWeightedReturnPct - bench;
+    }
+    return benchmarkCompare?.aheadPct ?? null;
+  }, [timeWeightedReturnPct, benchmarkCompare?.benchmarkPct, benchmarkCompare?.aheadPct]);
 
   const { annualUsd: dividendAnnualUsd, yieldPct: dividendWeightedYield } = useMemo(
     () => portfolioDividendIncome(holdings, yieldBySymbol),
@@ -506,7 +540,11 @@ function PortfolioOverviewCardsInner({
             <div className="min-w-0 flex-1">
               <p className="text-xs font-medium text-fg-muted">Value</p>
               <p className="mt-1 text-2xl font-semibold tabular-nums tracking-tight text-fg">
-                {usd.format(normalizeUsdForDisplay(netWorth))}
+                <LiveDigitFlashText
+                  value={normalizeUsdForDisplay(netWorth)}
+                  text={usd.format(normalizeUsdForDisplay(netWorth))}
+                  animate
+                />
               </p>
               <p
                 className={cn(
@@ -553,6 +591,24 @@ function PortfolioOverviewCardsInner({
               <span className="text-[14px] font-medium leading-5 text-fg-muted">Dividends</span>
               {showDividendsSkeleton || mobileDividendsRight == null ? (
                 <div className="h-4 w-28 animate-pulse rounded bg-skeleton" aria-hidden />
+              ) : showEmptyPortfolioMetrics ? (
+                <span className="text-[14px] font-medium leading-5 tabular-nums text-fg">
+                  {mobileDividendsRight}
+                </span>
+              ) : dividendWeightedYield != null && dividendAnnualUsd != null ? (
+                <span className="text-[14px] font-medium leading-5 tabular-nums text-fg">
+                  <LiveDigitFlashText
+                    value={dividendAnnualUsd}
+                    text={usd.format(dividendAnnualUsd)}
+                    animate
+                  />
+                  {" · "}
+                  <LiveDigitFlashText
+                    value={dividendWeightedYield}
+                    text={`${pctFmt.format(dividendWeightedYield)}%`}
+                    animate
+                  />
+                </span>
               ) : (
                 <span className="text-[14px] font-medium leading-5 tabular-nums text-fg">
                   {mobileDividendsRight}
@@ -567,7 +623,11 @@ function PortfolioOverviewCardsInner({
         <div className={OVERVIEW_METRIC_CARD_CLASS}>
           <p className="text-xs font-medium text-fg-muted">Value</p>
           <p className="text-2xl font-semibold tabular-nums tracking-tight text-fg">
-            {usd.format(normalizeUsdForDisplay(netWorth))}
+            <LiveDigitFlashText
+              value={normalizeUsdForDisplay(netWorth)}
+              text={usd.format(normalizeUsdForDisplay(netWorth))}
+              animate
+            />
           </p>
           <p className="text-sm text-fg-muted">{usd.format(invested)} invested</p>
         </div>
@@ -666,10 +726,29 @@ function PortfolioOverviewCardsInner({
           ) : (
             <>
               <p className="text-2xl font-semibold tabular-nums tracking-tight text-fg">
-                {dividendWeightedYield != null ? `${pctFmt.format(dividendWeightedYield)}%` : "—"}
+                {dividendWeightedYield != null ? (
+                  <LiveDigitFlashText
+                    value={dividendWeightedYield}
+                    text={`${pctFmt.format(dividendWeightedYield)}%`}
+                    animate
+                  />
+                ) : (
+                  "—"
+                )}
               </p>
               <p className="text-sm text-fg-muted">
-                {dividendAnnualUsd != null ? `${usd.format(dividendAnnualUsd)} annually` : "No dividend data"}
+                {dividendAnnualUsd != null ? (
+                  <>
+                    <LiveDigitFlashText
+                      value={dividendAnnualUsd}
+                      text={usd.format(dividendAnnualUsd)}
+                      animate
+                    />{" "}
+                    annually
+                  </>
+                ) : (
+                  "No dividend data"
+                )}
               </p>
             </>
           )}

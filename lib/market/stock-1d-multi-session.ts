@@ -4,7 +4,10 @@ import {
   usSessionYmdFromUnixSeconds,
 } from "@/lib/market/chart-timestamp-format";
 import type { Stock1DSessionPhase, StockChartPoint } from "@/lib/market/stock-chart-types";
+import { resolveLiveTipProvider } from "@/lib/market/live-tip-provider";
 import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
+import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
+import { usesTiingoLiveStockSpot } from "@/lib/market/tiingo-live-tickers";
 import {
   resolveStockDataTicker,
   usesStockFeelTestMultiSessionChart,
@@ -194,7 +197,18 @@ export function usesStock1DMultiSessionChart(ticker: string): boolean {
   if (usesStockFeelTestMultiSessionChart(ticker)) return true;
   const underlying = resolveStockDataTicker(ticker);
   if (MULTI_SESSION_TEST_UNDERLYINGS.has(underlying)) return true;
-  if (usesYahooLiveStockSpot(ticker) || usesMassiveLiveStockSpot(ticker)) return true;
+  // Global Tiingo tip → all mapped US equities/ETFs use multi-session 1D (Tiingo 1m bars).
+  if (resolveLiveTipProvider(ticker) === "tiingo" && tiingoSymbolForEquity(underlying)) {
+    return true;
+  }
+  // `LIVE_TIP_PROVIDER` only swaps vendor; Yahoo/Massive/Tiingo allowlists still gate surfaces.
+  if (
+    usesYahooLiveStockSpot(ticker) ||
+    usesMassiveLiveStockSpot(ticker) ||
+    usesTiingoLiveStockSpot(ticker)
+  ) {
+    return true;
+  }
   // Indices / IWM proxy when YAHOO_LIVE_INDICES (or stock `*`) is on.
   return usesYahooLiveIndexSpot(underlying) || usesYahooLiveIndexSpot(ticker);
 }

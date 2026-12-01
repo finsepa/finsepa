@@ -716,6 +716,8 @@ async function pollRealtimeMinuteBar(sym) {
 }
 
 async function restPollTick() {
+  // `STOCK_WS_REST_POLL_MS=0` disables REST fallback independently of WS (saves EODHD credits when WS is dead).
+  if (!(REST_POLL_MS > 0)) return;
   // EODHD real-time REST carries regular-session prints only (stamped ≈16:29 ET until the next open), so
   // pre/post polls would just re-write the regular close; extended-hours trades arrive via WS.
   if (getUsEquityMarketSession() !== "regular") return;
@@ -755,10 +757,13 @@ async function minuteHeartbeatTick() {
   const symbols = [...subscribedSymbols];
   if (!symbols.length) return;
 
+  // Same kill-switch as restPollTick: STOCK_WS_REST_POLL_MS<=0 stops all EODHD real-time REST.
+  const restAllowed = REST_POLL_MS > 0;
   const nowSec = Math.floor(Date.now() / 1000);
   for (const sym of symbols) {
-    // Quiet on WS → always REST (never heartbeat a frozen lastPrice into the 1D chart).
+    // Quiet on WS → REST when enabled (never heartbeat a frozen lastPrice into the 1D chart).
     if (isSymbolWsStale(sym)) {
+      if (!restAllowed) continue;
       try {
         await pollRealtimeMinuteBar(sym);
       } catch (err) {
@@ -771,6 +776,7 @@ async function minuteHeartbeatTick() {
       ingestTradeMessage(sym, nowSec, price, "heartbeat");
       continue;
     }
+    if (!restAllowed) continue;
     try {
       await pollRealtimeMinuteBar(sym);
     } catch (err) {
@@ -793,6 +799,7 @@ let preMarketBootstrapped = false;
 async function preMarketBootstrap() {
   if (preMarketBootstrapped) return;
   if (getUsEquityMarketSession() !== "pre") return;
+  if (!(REST_POLL_MS > 0)) return;
   const symbols = [...subscribedSymbols];
   if (!symbols.length) return;
   preMarketBootstrapped = true;
@@ -854,9 +861,13 @@ setInterval(() => {
   });
 }, HEARTBEAT_MS);
 
-setInterval(() => {
-  void restPollTick();
-}, REST_POLL_MS);
+if (REST_POLL_MS > 0) {
+  setInterval(() => {
+    void restPollTick();
+  }, REST_POLL_MS);
+} else {
+  log("REST poll disabled (STOCK_WS_REST_POLL_MS<=0)");
+}
 
 setInterval(() => {
   if (getUsEquityMarketSession() !== "regular") return;

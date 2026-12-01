@@ -1,0 +1,27 @@
+import "server-only";
+
+import { fetchTiingoSnapshotQuote, type TiingoSnapshotQuote } from "@/lib/market/tiingo-http";
+
+export type TiingoUsStockLiveQuote = {
+  price: number;
+  previousClose: number | null;
+  quotedAtSec: number;
+  stale: boolean;
+};
+
+/**
+ * Tiingo 24x5 consolidated reference snapshot (`tngoLast`) via shared HTTP layer.
+ * @see https://www.tiingo.com/documentation/equity-realtime-stock-data
+ */
+export async function fetchTiingoUsStockLiveQuote(
+  finsepaSymbol: string,
+): Promise<TiingoUsStockLiveQuote | null> {
+  const q: TiingoSnapshotQuote | null = await fetchTiingoSnapshotQuote(finsepaSymbol);
+  if (!q) return null;
+  return {
+    price: q.price,
+    previousClose: q.previousClose,
+    quotedAtSec: q.quotedAtSec,
+    stale: q.stale,
+  };
+}

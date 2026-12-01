@@ -13,6 +13,7 @@ import { SpinnerLabel } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 import { OpsEodhdTracePanel } from "@/app/ops/[slug]/ops-eodhd-trace-panel";
+import { OpsProviderControlsPanel } from "@/app/ops/[slug]/ops-provider-controls-panel";
 
 type Props = {
   slug: string;
@@ -219,6 +220,7 @@ function Dashboard({
         ))}
       </div>
 
+      <OpsProviderControlsPanel slug={slug} />
       <OpsEodhdTracePanel slug={slug} />
     </main>
   );

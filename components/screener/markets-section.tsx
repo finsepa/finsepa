@@ -98,7 +98,10 @@ import { CryptoFearGreedModal } from "@/components/screener/crypto-fear-greed-mo
 import { useCryptoLiveQuotes } from "@/lib/market/use-crypto-live-quotes";
 import { overlayCryptoTop10Rows } from "@/lib/screener/crypto-live-overlay";
 import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
-import { overlayEquityScreenerRows } from "@/lib/screener/equity-live-overlay";
+import {
+  overlayEquityScreenerRows,
+  overlayEquityValueRows,
+} from "@/lib/screener/equity-live-overlay";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import type { CryptoFearGreedIndex } from "@/lib/market/alternative-fear-greed";
 import type { ScreenerIndustryRow } from "@/lib/screener/screener-industries-types";
@@ -453,9 +456,19 @@ function CryptoTabBody({
 }
 
 function EtfsTabBody({ etfsRows }: { etfsRows: EtfTableRow[] }) {
+  const equityLiveEnabled = useEquityScreenerLiveEnabled();
+  const equityLiveSymbols = useMemo(
+    () => etfsRows.map((r) => r.symbol).filter(Boolean),
+    [etfsRows],
+  );
+  const equityLiveQuotes = useEquityLiveQuotes(equityLiveEnabled, equityLiveSymbols);
+  const liveRows = useMemo(
+    () => overlayEquityValueRows(etfsRows, equityLiveEnabled ? equityLiveQuotes : null),
+    [etfsRows, equityLiveEnabled, equityLiveQuotes],
+  );
   return (
     <div>
-      <EtfsTable initialRows={etfsRows} />
+      <EtfsTable initialRows={liveRows} />
     </div>
   );
 }
@@ -477,10 +490,20 @@ function IndicesTabBody({ indicesRows }: { indicesRows: IndexTableRow[] }) {
     () => indicesRows.slice((safePage - 1) * pageSize, safePage * pageSize),
     [indicesRows, safePage, pageSize],
   );
+  const equityLiveEnabled = useEquityScreenerLiveEnabled();
+  const equityLiveSymbols = useMemo(
+    () => slice.map((r) => r.symbol).filter(Boolean),
+    [slice],
+  );
+  const equityLiveQuotes = useEquityLiveQuotes(equityLiveEnabled, equityLiveSymbols);
+  const liveSlice = useMemo(
+    () => overlayEquityValueRows(slice, equityLiveEnabled ? equityLiveQuotes : null),
+    [slice, equityLiveEnabled, equityLiveQuotes],
+  );
 
   return (
     <div>
-      <IndicesTable initialRows={slice} rankOffset={(safePage - 1) * pageSize} />
+      <IndicesTable initialRows={liveSlice} rankOffset={(safePage - 1) * pageSize} />
       <ScreenerPagination
         page={safePage}
         totalPages={totalPages}

@@ -4,7 +4,7 @@ import { pickProcessEnv, pickProcessEnvB64 } from "@/lib/env/pick-process-env";
 
 /**
  * Server-only provider keys. Import from Route Handlers / Server Actions only.
- * Client code must never read EODHD_API_KEY, FINNHUB_API_KEY, or MASSIVE_API_KEY.
+ * Client code must never read EODHD_API_KEY, FINNHUB_API_KEY, MASSIVE_API_KEY, or TIINGO_API_KEY.
  */
 export function getEodhdApiKey(): string | undefined {
   const v = process.env.EODHD_API_KEY?.trim();
@@ -19,6 +19,12 @@ export function getFinnhubApiKey(): string | undefined {
 /** Massive (ex-Polygon) — live US stock snapshots / WebSocket. Server-only. */
 export function getMassiveApiKey(): string | undefined {
   const v = process.env.MASSIVE_API_KEY?.trim();
+  return v || undefined;
+}
+
+/** Tiingo — 24x5 US equity realtime + intraday. Server-only. */
+export function getTiingoApiKey(): string | undefined {
+  const v = process.env.TIINGO_API_KEY?.trim();
   return v || undefined;
 }
 
