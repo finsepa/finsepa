@@ -1,10 +1,20 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+  type RefObject,
+} from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Filter, LayoutList } from "@/lib/icons";
 
 import { EconomyEventHistoryModal } from "@/components/economy/economy-event-history-modal";
+import { dropdownMenuPanelClassName } from "@/components/design-system/dropdown-menu-styles";
+import { TopbarDropdownPortal } from "@/components/layout/topbar-dropdown-portal";
 import { SkeletonBox, TextSkeleton } from "@/components/markets/skeleton";
 import {
   DEFAULT_TABLE_ROW_HOVER_PAD_CLASS,
@@ -15,7 +25,6 @@ import {
   SCREENER_TABLE_ROW_HOVER_SURFACE_CLASS,
   SCREENER_TABLE_STROKE_INSET_CLASS,
   ScreenerTableScroll,
-  TABLE_END_ALIGNED_PAD_CLASS,
   TABLE_START_ALIGNED_PAD_CLASS,
 } from "@/components/screener/screener-table-scroll";
 import { FormListboxSelect, type ListboxOption } from "@/components/ui/form-listbox-select";
@@ -205,81 +214,174 @@ const ECONOMY_EVENTS_STACK_CLASS = "flex min-h-[120px] flex-col -mx-2 pt-2 pb-4 
 const ECONOMY_EVENT_OUTER_PAD_CLASS = "px-2 md:px-2";
 const ECONOMY_EVENT_INNER_PAD_CLASS = "p-3";
 
-/** Grid columns aligned with screener tables (`gap-x-2`, right-aligned numeric cols). */
+/** List columns: impact · time · event · flag (metrics live in the click dropdown). */
 const ECONOMY_LIST_GRID =
-  "grid w-full min-w-0 grid-cols-[32px_76px_minmax(0,2fr)_1fr_1fr_1fr] items-center gap-x-2";
+  "grid w-full min-w-0 grid-cols-[32px_76px_minmax(0,1fr)_28px] items-center gap-x-2";
 
-/** Same numeric styling as screener value cells — 12px end inset. */
-const ECONOMY_NUMERIC_CELL = cn(
-  "min-w-0 w-full text-right font-['Inter'] text-[14px] font-normal leading-5 tabular-nums text-fg",
-  TABLE_END_ALIGNED_PAD_CLASS,
-);
+function EconomyEventMetricsDropdown({
+  event,
+  offsetMinutes,
+  open,
+  onOpenChange,
+  onOpenHistory,
+  anchorRef,
+}: {
+  event: EconomyCalendarEvent;
+  offsetMinutes: number;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onOpenHistory: (e: EconomyCalendarEvent) => void;
+  anchorRef: RefObject<HTMLElement | null>;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDocMouseDown(e: MouseEvent) {
+      const t = e.target as Node;
+      if (anchorRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      onOpenChange(false);
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onOpenChange(false);
+    }
+    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [anchorRef, onOpenChange, open]);
+
+  const flag = countryFlagEmoji(event.country);
+  const clock = formatEconomyClockUtc(event.instantMs, offsetMinutes);
+
+  return (
+    <TopbarDropdownPortal open={open} anchorRef={anchorRef} align="leading">
+      <div ref={menuRef} className="pt-1">
+        <div
+          role="dialog"
+          aria-label={`${eventTitle(event)} details`}
+          className={cn(
+            dropdownMenuPanelClassName(),
+            "min-w-[200px] w-[min(240px,calc(100vw-1.5rem))] max-w-[min(240px,calc(100vw-1.5rem))]",
+          )}
+        >
+          <div className="px-2.5 pt-2 pb-1.5">
+            <div className="flex items-start gap-2">
+              <ImportanceBars importance={event.importance} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-semibold leading-4 text-fg">{eventTitle(event)}</p>
+                <p className="mt-0.5 truncate text-[11px] leading-4 text-fg-muted">
+                  {clock}
+                  {flag ? ` · ${flag}` : ""}
+                </p>
+              </div>
+            </div>
+            <dl className="mt-2.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[12px] leading-4">
+              <dt className="text-fg-muted">Forecast</dt>
+              <dd className="text-right font-medium tabular-nums text-fg">{formatEconomyMetric(event.estimate)}</dd>
+              <dt className="text-fg-muted">Actual</dt>
+              <dd className="text-right font-medium tabular-nums text-fg">{formatEconomyMetric(event.actual)}</dd>
+              <dt className="text-fg-muted">Prior</dt>
+              <dd className="text-right font-medium tabular-nums text-fg">{formatEconomyMetric(event.previous)}</dd>
+            </dl>
+          </div>
+          <div className="border-t border-dropdown-divider p-1">
+            <button
+              type="button"
+              className="w-full rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium leading-4 text-fg transition-colors hover:bg-dropdown-item-hover"
+              onClick={() => {
+                onOpenChange(false);
+                onOpenHistory(event);
+              }}
+            >
+              View history
+            </button>
+          </div>
+        </div>
+      </div>
+    </TopbarDropdownPortal>
+  );
+}
 
 function EconomyEventCard({
   event,
   offsetMinutes,
-  onEventClick,
+  onOpenHistory,
   showDivider,
 }: {
   event: EconomyCalendarEvent;
   offsetMinutes: number;
-  onEventClick: (e: EconomyCalendarEvent) => void;
+  onOpenHistory: (e: EconomyCalendarEvent) => void;
   showDivider: boolean;
 }) {
   const flag = countryFlagEmoji(event.country);
   const clickable = eventHasData(event);
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
+
+  const toggle = useCallback(() => {
+    if (!clickable) return;
+    setOpen((v) => !v);
+  }, [clickable]);
+
   return (
-    <div
-      className={cn(SCREENER_TABLE_DATA_ROW_CLASS, clickable && "cursor-pointer")}
-      data-event-id={event.id}
-      onClick={clickable ? () => onEventClick(event) : undefined}
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onKeyDown={
-        clickable
-          ? (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onEventClick(event);
-              }
-            }
-          : undefined
-      }
-    >
+    <div className={cn(SCREENER_TABLE_DATA_ROW_CLASS, clickable && "cursor-pointer")} data-event-id={event.id}>
       <div className={ECONOMY_EVENT_OUTER_PAD_CLASS}>
-        <article
-          className={cn(
-            "group w-full",
-            ECONOMY_EVENT_INNER_PAD_CLASS,
-            SCREENER_TABLE_ROW_HOVER_SURFACE_CLASS,
-          )}
-        >
-          <div className="flex items-center gap-2">
-            <ImportanceBars importance={event.importance} />
-            <p className="min-w-0 flex-1 truncate text-left text-xs leading-4 text-fg">
-              {formatEconomyClockUtc(event.instantMs, offsetMinutes)}
-            </p>
-            <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[14px] leading-none" aria-hidden>
-              {flag || "•"}
-            </span>
-          </div>
-          <h3
+        <div ref={anchorRef} className="relative w-full">
+          <article
             className={cn(
-              "mt-1 text-left text-sm font-semibold leading-5 text-fg",
-              clickable && "underline-offset-2 decoration-fg-muted group-hover/row:underline",
+              "group/row w-full",
+              ECONOMY_EVENT_INNER_PAD_CLASS,
+              SCREENER_TABLE_ROW_HOVER_SURFACE_CLASS,
+              open && "bg-surface-muted",
             )}
+            onClick={clickable ? toggle : undefined}
+            role={clickable ? "button" : undefined}
+            tabIndex={clickable ? 0 : undefined}
+            aria-haspopup={clickable ? "dialog" : undefined}
+            aria-expanded={clickable ? open : undefined}
+            onKeyDown={
+              clickable
+                ? (e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggle();
+                    }
+                  }
+                : undefined
+            }
           >
-            {eventTitle(event)}
-          </h3>
-          <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs leading-4">
-            <dt className="text-fg-muted">Forecast</dt>
-            <dd className="text-right font-medium tabular-nums text-fg">{formatEconomyMetric(event.estimate)}</dd>
-            <dt className="text-fg-muted">Actual</dt>
-            <dd className="text-right font-medium tabular-nums text-fg">{formatEconomyMetric(event.actual)}</dd>
-            <dt className="text-fg-muted">Prior</dt>
-            <dd className="text-right font-medium tabular-nums text-fg">{formatEconomyMetric(event.previous)}</dd>
-          </dl>
-        </article>
+            <div className="flex items-center gap-2">
+              <ImportanceBars importance={event.importance} />
+              <p className="min-w-0 flex-1 truncate text-left text-xs leading-4 text-fg-muted">
+                {formatEconomyClockUtc(event.instantMs, offsetMinutes)}
+              </p>
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[14px] leading-none" aria-hidden>
+                {flag || "•"}
+              </span>
+            </div>
+            <h3
+              className={cn(
+                "mt-1 text-left text-sm font-semibold leading-5 text-fg",
+                clickable && "underline-offset-2 decoration-fg-muted group-hover/row:underline",
+              )}
+            >
+              {eventTitle(event)}
+            </h3>
+          </article>
+          {clickable ? (
+            <EconomyEventMetricsDropdown
+              event={event}
+              offsetMinutes={offsetMinutes}
+              open={open}
+              onOpenChange={setOpen}
+              onOpenHistory={onOpenHistory}
+              anchorRef={anchorRef}
+            />
+          ) : null}
+        </div>
       </div>
       {showDivider ? <div className={ECONOMY_EVENT_STROKE_CLASS} aria-hidden /> : null}
     </div>
@@ -289,55 +391,79 @@ function EconomyEventCard({
 function EconomyListRow({
   event,
   offsetMinutes,
-  onEventClick,
+  onOpenHistory,
   showDivider,
 }: {
   event: EconomyCalendarEvent;
   offsetMinutes: number;
-  onEventClick: (e: EconomyCalendarEvent) => void;
+  onOpenHistory: (e: EconomyCalendarEvent) => void;
   showDivider: boolean;
 }) {
+  const flag = countryFlagEmoji(event.country);
   const clickable = eventHasData(event);
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
+
+  const toggle = useCallback(() => {
+    if (!clickable) return;
+    setOpen((v) => !v);
+  }, [clickable]);
+
   return (
-    <div
-      className={cn(SCREENER_TABLE_DATA_ROW_CLASS, clickable && "cursor-pointer")}
-      onClick={clickable ? () => onEventClick(event) : undefined}
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onKeyDown={
-        clickable
-          ? (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onEventClick(event);
-              }
-            }
-          : undefined
-      }
-    >
+    <div className={cn(SCREENER_TABLE_DATA_ROW_CLASS, clickable && "cursor-pointer")}>
       <div className={DEFAULT_TABLE_ROW_HOVER_PAD_CLASS}>
-        <div
-          className={cn(
-            ECONOMY_LIST_GRID,
-            "min-h-[60px] text-[14px] leading-5 text-fg",
-            SCREENER_TABLE_ROW_HOVER_SURFACE_CLASS,
-          )}
-        >
-          <div className={cn("flex justify-center", TABLE_START_ALIGNED_PAD_CLASS)}>
-            <ImportanceBarsRow importance={event.importance} />
-          </div>
-          <span className="min-w-0 tabular-nums">{formatEconomyClockUtc(event.instantMs, offsetMinutes)}</span>
-          <span
+        <div ref={anchorRef} className="relative w-full">
+          <div
             className={cn(
-              "min-w-0 truncate font-semibold",
-              clickable && "underline-offset-2 decoration-fg-muted group-hover/row:underline",
+              ECONOMY_LIST_GRID,
+              "group/row min-h-[52px] text-[14px] leading-5 text-fg",
+              SCREENER_TABLE_ROW_HOVER_SURFACE_CLASS,
+              open && "bg-surface-muted",
             )}
+            onClick={clickable ? toggle : undefined}
+            role={clickable ? "button" : undefined}
+            tabIndex={clickable ? 0 : undefined}
+            aria-haspopup={clickable ? "dialog" : undefined}
+            aria-expanded={clickable ? open : undefined}
+            onKeyDown={
+              clickable
+                ? (e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggle();
+                    }
+                  }
+                : undefined
+            }
           >
-            {eventTitle(event)}
-          </span>
-          <div className={ECONOMY_NUMERIC_CELL}>{formatEconomyMetric(event.estimate)}</div>
-          <div className={ECONOMY_NUMERIC_CELL}>{formatEconomyMetric(event.actual)}</div>
-          <div className={ECONOMY_NUMERIC_CELL}>{formatEconomyMetric(event.previous)}</div>
+            <div className={cn("flex justify-center", TABLE_START_ALIGNED_PAD_CLASS)}>
+              <ImportanceBarsRow importance={event.importance} />
+            </div>
+            <span className="min-w-0 tabular-nums text-fg-muted">
+              {formatEconomyClockUtc(event.instantMs, offsetMinutes)}
+            </span>
+            <span
+              className={cn(
+                "min-w-0 truncate font-semibold",
+                clickable && "underline-offset-2 decoration-fg-muted group-hover/row:underline",
+              )}
+            >
+              {eventTitle(event)}
+            </span>
+            <span className="flex justify-center text-[16px] leading-none" aria-hidden>
+              {flag || "•"}
+            </span>
+          </div>
+          {clickable ? (
+            <EconomyEventMetricsDropdown
+              event={event}
+              offsetMinutes={offsetMinutes}
+              open={open}
+              onOpenChange={setOpen}
+              onOpenHistory={onOpenHistory}
+              anchorRef={anchorRef}
+            />
+          ) : null}
         </div>
       </div>
       {showDivider ? <div className={SCREENER_TABLE_STROKE_INSET_CLASS} aria-hidden /> : null}
@@ -362,15 +488,12 @@ function EconomyListDayHeader() {
             "min-h-[44px] text-[14px] font-medium leading-5 text-fg-muted",
           )}
           role="row"
-          aria-label="Impact, time, event, forecast, actual, prior"
+          aria-label="Impact, time, event, country"
         >
-          {/* In-flow placeholders: `sr-only` is position:absolute and skips grid tracks. */}
           <div aria-hidden className={cn("min-w-0", TABLE_START_ALIGNED_PAD_CLASS)} />
           <div aria-hidden className="min-w-0" />
           <div className="min-w-0 text-left">Event</div>
-          <div className={cn(ECONOMY_NUMERIC_CELL, "font-medium text-fg-muted")}>Forecast</div>
-          <div className={cn(ECONOMY_NUMERIC_CELL, "font-medium text-fg-muted")}>Actual</div>
-          <div className={cn(ECONOMY_NUMERIC_CELL, "font-medium text-fg-muted")}>Prior</div>
+          <div aria-hidden className="min-w-0" />
         </div>
       </div>
       <div className={SCREENER_TABLE_STROKE_INSET_CLASS} aria-hidden />
@@ -415,21 +538,7 @@ function EconomyEventCardSkeleton({ showDivider }: { showDivider: boolean }) {
             <TextSkeleton wClass="w-14" hClass="h-3" />
             <SkeletonBox className="ml-auto h-4 w-4 shrink-0 rounded" />
           </div>
-          <SkeletonBox className="mt-2 h-4 w-[85%] rounded-md" />
-          <div className="mt-2 space-y-1.5">
-            <div className="flex justify-between gap-3">
-              <TextSkeleton wClass="w-14" hClass="h-3" />
-              <TextSkeleton wClass="w-10" hClass="h-3" />
-            </div>
-            <div className="flex justify-between gap-3">
-              <TextSkeleton wClass="w-12" hClass="h-3" />
-              <TextSkeleton wClass="w-10" hClass="h-3" />
-            </div>
-            <div className="flex justify-between gap-3">
-              <TextSkeleton wClass="w-10" hClass="h-3" />
-              <TextSkeleton wClass="w-10" hClass="h-3" />
-            </div>
-          </div>
+          <SkeletonBox className="mt-1.5 h-4 w-[85%] rounded-md" />
         </div>
       </div>
       {showDivider ? <div className={ECONOMY_EVENT_STROKE_CLASS} aria-hidden /> : null}
@@ -487,7 +596,7 @@ function EconomyWeekListSkeleton() {
                     <div
                       className={cn(
                         ECONOMY_LIST_GRID,
-                        "min-h-[60px]",
+                        "min-h-[52px]",
                         SCREENER_TABLE_ROW_HOVER_SURFACE_CLASS,
                       )}
                     >
@@ -495,15 +604,9 @@ function EconomyWeekListSkeleton() {
                         <SkeletonBox className="h-8 w-7 rounded-md" />
                       </div>
                       <TextSkeleton wClass="w-14" hClass="h-3.5" />
-                      <TextSkeleton wClass="w-full max-w-[200px]" hClass="h-3.5" />
-                      <div className={cn("flex justify-end", TABLE_END_ALIGNED_PAD_CLASS)}>
-                        <TextSkeleton wClass="w-12" hClass="h-3.5" />
-                      </div>
-                      <div className={cn("flex justify-end", TABLE_END_ALIGNED_PAD_CLASS)}>
-                        <TextSkeleton wClass="w-12" hClass="h-3.5" />
-                      </div>
-                      <div className={cn("flex justify-end", TABLE_END_ALIGNED_PAD_CLASS)}>
-                        <TextSkeleton wClass="w-12" hClass="h-3.5" />
+                      <TextSkeleton wClass="w-full max-w-[220px]" hClass="h-3.5" />
+                      <div className="flex justify-center">
+                        <SkeletonBox className="h-4 w-4 rounded" />
                       </div>
                     </div>
                   </div>
@@ -608,7 +711,7 @@ export function EconomyCalendarClient({
 
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [historyEvent, setHistoryEvent] = useState<EconomyCalendarEvent | null>(null);
-  const handleEventClick = useCallback((ev: EconomyCalendarEvent) => {
+  const handleOpenHistory = useCallback((ev: EconomyCalendarEvent) => {
     setHistoryEvent(ev);
   }, []);
   const handleModalClose = useCallback(() => {
@@ -813,7 +916,7 @@ export function EconomyCalendarClient({
                           key={ev.id}
                           event={ev}
                           offsetMinutes={offsetMinutes}
-                          onEventClick={handleEventClick}
+                          onOpenHistory={handleOpenHistory}
                           showDivider={index < day.events.length - 1}
                         />
                       ))
@@ -860,7 +963,7 @@ export function EconomyCalendarClient({
                             key={ev.id}
                             event={ev}
                             offsetMinutes={offsetMinutes}
-                            onEventClick={handleEventClick}
+                            onOpenHistory={handleOpenHistory}
                             showDivider={i < day.events.length - 1}
                           />
                         ))

@@ -3,7 +3,13 @@
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { FinsepaLogo } from "@/components/brand/finsepa-logo";
 import { OverlayScrollArea } from "@/components/design-system/overlay-scroll-area";
@@ -27,8 +33,17 @@ import {
 } from "@/components/layout/sidebar-layout-context";
 import { usePortfolioWorkspace } from "@/components/portfolio/portfolio-workspace-context";
 import { requestAgentHomeIfAlreadyThere } from "@/lib/agents/agent-home-nav";
-import { ChevronDown, PieChart01 } from "@/lib/icons";
+import { ChevronDown, Globe01, PieChart01 } from "@/lib/icons";
 import { PATH_APP_ENTRY } from "@/lib/auth/routes";
+import {
+  parseScreenerMarketTab,
+  SCREENER_CURRENCIES_HREF,
+  SCREENER_CRYPTO_HREF,
+  SCREENER_ETFS_HREF,
+  SCREENER_INDICES_HREF,
+  SCREENER_MARKET_QUERY,
+  type ScreenerMarketTabParam,
+} from "@/lib/screener/screener-market-url";
 import { cn } from "@/lib/utils";
 import { TopbarMobileAppButton } from "@/components/layout/topbar-mobile-app-button";
 
@@ -140,7 +155,7 @@ function CollapsedRailTooltip({
   return (
     <div
       ref={enabled ? rootRef : undefined}
-      className={enabled ? "relative flex w-full" : undefined}
+      className={enabled ? "relative flex w-full" : ""}
       onPointerEnter={enabled ? scheduleShow : undefined}
       onPointerLeave={enabled ? hide : undefined}
       onPointerDown={enabled ? cancelPendingAndHide : undefined}
@@ -243,10 +258,45 @@ function SidebarRow({
 }
 
 const PORTFOLIO_GROUP_EXPANDED_KEY = "finsepa-sidebar-portfolio-expanded";
+const SCREENER_GROUP_EXPANDED_KEY = "finsepa-sidebar-screener-expanded";
 /** Row `px-4` (16px) + half the 20px icon − half the 1px line. */
 const PORTFOLIO_GUIDE_LINE_INSET_PX = 25;
 const portfolioGroupListeners = new Set<() => void>();
-const subscribeNoop = () => () => {};
+const screenerGroupListeners = new Set<() => void>();
+
+const SCREENER_SIDEBAR_MARKETS: readonly {
+  market: ScreenerMarketTabParam;
+  label: string;
+  href: string;
+}[] = [
+  { market: "stocks", label: "Stocks", href: "/screener" },
+  { market: "crypto", label: "Crypto", href: SCREENER_CRYPTO_HREF },
+  { market: "indices", label: "Indices", href: SCREENER_INDICES_HREF },
+  { market: "etfs", label: "ETF's", href: SCREENER_ETFS_HREF },
+  { market: "currencies", label: "Currencies", href: SCREENER_CURRENCIES_HREF },
+];
+
+function screenerMarketFromLocation(pathname: string, marketQuery: string | null): ScreenerMarketTabParam | null {
+  if (pathname.startsWith("/crypto")) return "crypto";
+  if (pathname.startsWith("/stock")) return "stocks";
+  if (pathname.startsWith("/index")) return "indices";
+  if (pathname.startsWith("/currency")) return "currencies";
+  if (pathname === "/screener" || pathname.startsWith("/screener/")) {
+    return parseScreenerMarketTab(marketQuery);
+  }
+  return null;
+}
+
+function isScreenerSidebarContext(pathname: string): boolean {
+  return (
+    pathname === "/screener" ||
+    pathname.startsWith("/screener/") ||
+    pathname.startsWith("/stock") ||
+    pathname.startsWith("/crypto") ||
+    pathname.startsWith("/index") ||
+    pathname.startsWith("/currency")
+  );
+}
 
 function subscribePortfolioGroupExpanded(listener: () => void): () => void {
   portfolioGroupListeners.add(listener);
@@ -270,6 +320,78 @@ function writePortfolioGroupExpanded(next: boolean): void {
   for (const l of portfolioGroupListeners) l();
 }
 
+function subscribeScreenerGroupExpanded(listener: () => void): () => void {
+  screenerGroupListeners.add(listener);
+  return () => screenerGroupListeners.delete(listener);
+}
+
+function readScreenerGroupExpanded(): boolean {
+  try {
+    return localStorage.getItem(SCREENER_GROUP_EXPANDED_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function writeScreenerGroupExpanded(next: boolean): void {
+  try {
+    localStorage.setItem(SCREENER_GROUP_EXPANDED_KEY, next ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+  for (const l of screenerGroupListeners) l();
+}
+
+/**
+ * Client-only `?market=` for the Screener sidebar highlight.
+ * Avoids `useSearchParams` + nested `<Suspense>` (that boundary hydrates as a bare
+ * fallback `div` on the server vs `<Suspense>` on the client).
+ */
+const screenerMarketQueryListeners = new Set<() => void>();
+let screenerMarketQueryListening = false;
+/** Coalesce history notifies so we never `setState` sync inside React insertion/commit. */
+let screenerMarketQueryEmitQueued = false;
+
+function emitScreenerMarketQuery() {
+  for (const l of screenerMarketQueryListeners) l();
+}
+
+function scheduleScreenerMarketQueryEmit() {
+  if (screenerMarketQueryEmitQueued) return;
+  screenerMarketQueryEmitQueued = true;
+  queueMicrotask(() => {
+    screenerMarketQueryEmitQueued = false;
+    emitScreenerMarketQuery();
+  });
+}
+
+function ensureScreenerMarketQueryListening() {
+  if (screenerMarketQueryListening || typeof window === "undefined") return;
+  screenerMarketQueryListening = true;
+  // Next/Link may call pushState during useInsertionEffect — defer listeners (setState).
+  const notify = () => scheduleScreenerMarketQueryEmit();
+  window.addEventListener("popstate", notify);
+  const wrap =
+    (fn: History["pushState"]) =>
+    function (this: History, ...args: Parameters<History["pushState"]>) {
+      const ret = fn.apply(this, args);
+      notify();
+      return ret;
+    };
+  history.pushState = wrap(history.pushState);
+  history.replaceState = wrap(history.replaceState);
+}
+
+function subscribeScreenerMarketQuery(listener: () => void): () => void {
+  ensureScreenerMarketQueryListening();
+  screenerMarketQueryListeners.add(listener);
+  return () => screenerMarketQueryListeners.delete(listener);
+}
+
+function readScreenerMarketQuery(): string | null {
+  return new URLSearchParams(window.location.search).get(SCREENER_MARKET_QUERY);
+}
+
 function portfolioIdFromPathname(pathname: string): string | null {
   const m = /^\/home\/([^/?#]+)/.exec(pathname);
   return m ? decodeURIComponent(m[1]!) : null;
@@ -281,13 +403,23 @@ function portfolioIdFromPathname(pathname: string): string | null {
  */
 function SidebarPortfolioGroup({ pathname, collapsed }: { pathname: string; collapsed: boolean }) {
   const { portfolios, selectedPortfolioId } = usePortfolioWorkspace();
-  const hasMounted = useSyncExternalStore(subscribeNoop, () => true, () => false);
-  const expanded = useSyncExternalStore(subscribePortfolioGroupExpanded, readPortfolioGroupExpanded, () => true);
-  const toggleExpanded = useCallback(() => writePortfolioGroupExpanded(!readPortfolioGroupExpanded()), []);
+  const [mounted, setMounted] = useState(false);
+  const [expanded, setExpanded] = useState(true);
+  const toggleExpanded = useCallback(() => {
+    const next = !readPortfolioGroupExpanded();
+    writePortfolioGroupExpanded(next);
+    setExpanded(next);
+  }, []);
   const rootRef = useRef<HTMLDivElement>(null);
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [chevronFocused, setChevronFocused] = useState(false);
   const [chevronHovered, setChevronHovered] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+    setExpanded(readPortfolioGroupExpanded());
+    return subscribePortfolioGroupExpanded(() => setExpanded(readPortfolioGroupExpanded()));
+  }, []);
 
   useEffect(() => {
     const aside = rootRef.current?.closest("aside");
@@ -302,23 +434,24 @@ function SidebarPortfolioGroup({ pathname, collapsed }: { pathname: string; coll
     };
   }, []);
 
-  // Portfolios hydrate from the client workspace — keep the SSR pass on the static fallback.
-  const list = hasMounted ? portfolios : [];
+  // Portfolios hydrate from the client workspace — keep the SSR / first client pass empty.
+  const list = mounted ? portfolios : [];
   const lastId =
     selectedPortfolioId && list.some((p) => p.id === selectedPortfolioId) ? selectedPortfolioId : (list[0]?.id ?? null);
   const href = lastId ? `/home/${encodeURIComponent(lastId)}` : "/home";
-  const activeId = hasMounted ? portfolioIdFromPathname(pathname) : null;
+  const activeId = mounted ? portfolioIdFromPathname(pathname) : null;
   const showList = !collapsed && expanded && list.length > 0;
 
   const wasOnPortfolioRef = useRef<boolean | null>(null);
   useEffect(() => {
-    if (!hasMounted) return;
+    if (!mounted) return;
     const onPortfolio = activeId != null;
     if (onPortfolio && wasOnPortfolioRef.current === false && !readPortfolioGroupExpanded()) {
       writePortfolioGroupExpanded(true);
+      setExpanded(true);
     }
     wasOnPortfolioRef.current = onPortfolio;
-  }, [activeId, hasMounted]);
+  }, [activeId, mounted]);
 
   const rowClass = cn(
     "flex h-9 shrink-0 items-center gap-2 overflow-hidden rounded-lg py-2 text-sm font-medium leading-5 text-fg",
@@ -419,6 +552,164 @@ function SidebarPortfolioGroup({ pathname, collapsed }: { pathname: string; coll
   );
 }
 
+/**
+ * Portfolio-style expandable Screener: parent opens Stocks; chevron reveals market tabs
+ * (Crypto, Indices, …) for quick jumps without the top underline tabs.
+ *
+ * First paint matches SSR (expanded, no active highlight). localStorage / `?market=` apply after mount.
+ */
+function SidebarScreenerGroup({ pathname, collapsed }: { pathname: string; collapsed: boolean }) {
+  const [mounted, setMounted] = useState(false);
+  const [expanded, setExpanded] = useState(true);
+  const [marketQuery, setMarketQuery] = useState<string | null>(null);
+  const toggleExpanded = useCallback(() => {
+    const next = !readScreenerGroupExpanded();
+    writeScreenerGroupExpanded(next);
+    setExpanded(next);
+  }, []);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [sidebarHovered, setSidebarHovered] = useState(false);
+  const [chevronFocused, setChevronFocused] = useState(false);
+  const [chevronHovered, setChevronHovered] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+    setExpanded(readScreenerGroupExpanded());
+    setMarketQuery(readScreenerMarketQuery());
+    return subscribeScreenerGroupExpanded(() => setExpanded(readScreenerGroupExpanded()));
+  }, []);
+
+  useEffect(() => {
+    if (!mounted) return;
+    return subscribeScreenerMarketQuery(() => setMarketQuery(readScreenerMarketQuery()));
+  }, [mounted]);
+
+  useEffect(() => {
+    const aside = rootRef.current?.closest("aside");
+    if (!aside) return;
+    const enter = () => setSidebarHovered(true);
+    const leave = () => setSidebarHovered(false);
+    aside.addEventListener("pointerenter", enter);
+    aside.addEventListener("pointerleave", leave);
+    return () => {
+      aside.removeEventListener("pointerenter", enter);
+      aside.removeEventListener("pointerleave", leave);
+    };
+  }, []);
+
+  const activeMarket = mounted ? screenerMarketFromLocation(pathname, marketQuery) : null;
+  const inScreenerContext = mounted && isScreenerSidebarContext(pathname);
+  const showList = !collapsed && expanded;
+
+  const wasInScreenerRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!mounted) return;
+    if (inScreenerContext && wasInScreenerRef.current === false && !readScreenerGroupExpanded()) {
+      writeScreenerGroupExpanded(true);
+      setExpanded(true);
+    }
+    wasInScreenerRef.current = inScreenerContext;
+  }, [inScreenerContext, mounted]);
+
+  const rowClass = cn(
+    "flex h-9 shrink-0 items-center gap-2 overflow-hidden rounded-lg py-2 text-sm font-medium leading-5 text-fg",
+    SIDEBAR_CONTENT_MOTION_CLASS,
+    collapsed ? "w-[calc(100%+5px)] -mr-[5px] pl-4 pr-[11px]" : "w-full px-4",
+    inScreenerContext && (collapsed || !showList)
+      ? "bg-[var(--fs-sidebar-nav-active)]"
+      : inScreenerContext
+        ? ""
+        : "opacity-70 hover:bg-[var(--fs-sidebar-nav-active)]/70 dark:hover:bg-[var(--fs-sidebar-nav-active)] dark:hover:opacity-100",
+  );
+
+  return (
+    <div ref={rootRef} className={cn(collapsed && "w-full")}>
+      <CollapsedRailTooltip label="Screener" enabled={collapsed}>
+        <div className="relative flex w-full">
+          <Link prefetch={false} href="/screener" className={rowClass}>
+            <Globe01 className="h-5 w-5 shrink-0 text-fg" aria-hidden />
+            <span
+              className={cn(
+                "min-w-0 truncate",
+                SIDEBAR_CONTENT_MOTION_CLASS,
+                collapsed ? "max-w-0 opacity-0" : "max-w-[12rem] flex-1 opacity-100",
+              )}
+            >
+              Screener
+            </span>
+          </Link>
+          {!collapsed ? (
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              aria-expanded={expanded}
+              aria-label={expanded ? "Collapse Screener" : "Expand Screener"}
+              onFocus={() => setChevronFocused(true)}
+              onBlur={() => setChevronFocused(false)}
+              onPointerEnter={() => setChevronHovered(true)}
+              onPointerLeave={() => setChevronHovered(false)}
+              className="absolute right-1 top-1/2 size-7 -translate-y-1/2 rounded-lg text-fg-muted hover:text-fg"
+              style={{
+                opacity: sidebarHovered || chevronFocused ? 1 : 0,
+                transition: "opacity 200ms, color 200ms, background-color 150ms",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 28,
+                height: 28,
+                backgroundColor: chevronHovered ? "color-mix(in srgb, var(--fs-fg) 8%, transparent)" : "transparent",
+              }}
+            >
+              <ChevronDown
+                className={cn("size-3.5 transition-transform duration-200", !expanded && "-rotate-90")}
+                strokeWidth={2.25}
+                aria-hidden
+              />
+            </button>
+          ) : null}
+        </div>
+      </CollapsedRailTooltip>
+
+      {!collapsed ? (
+        <div
+          className={cn(
+            "grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none",
+            showList ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+          )}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div
+              className="mt-0.5 flex flex-col gap-0.5 border-l border-stroke py-1"
+              style={{ marginLeft: PORTFOLIO_GUIDE_LINE_INSET_PX, paddingLeft: 12 }}
+            >
+              {SCREENER_SIDEBAR_MARKETS.map((item) => {
+                const active = item.market === activeMarket;
+                return (
+                  <Link
+                    key={item.market}
+                    prefetch={false}
+                    href={item.href}
+                    aria-current={active ? "page" : undefined}
+                    tabIndex={showList ? undefined : -1}
+                    className={cn(
+                      "flex h-9 shrink-0 items-center truncate rounded-lg px-3 text-sm font-medium leading-5 transition-colors",
+                      active
+                        ? "bg-[var(--fs-sidebar-nav-active)] text-fg"
+                        : "text-fg opacity-70 hover:bg-[var(--fs-sidebar-nav-active)]/70 dark:hover:bg-[var(--fs-sidebar-nav-active)] dark:hover:opacity-100",
+                    )}
+                  >
+                    <span className="truncate">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Nav content width in the fully collapsed rail (72px shell − 12px ×2 padding). */
 const SECTION_TITLE_COLLAPSED_CONTENT_PX = SIDEBAR_OUTER_COLLAPSED_PX - 24;
 /** Rail width where section titles begin crossfading toward "-". */
@@ -500,11 +791,15 @@ function SidebarSection({
   pathname: string;
   collapsed: boolean;
 }) {
+  const isMarkets = title === "Markets";
+  const rows = isMarkets ? items.filter((item) => item.label !== "Screener") : items;
+
   return (
     <div className={cn(SIDEBAR_CONTENT_MOTION_CLASS, collapsed && "w-full")}>
       <SidebarSectionTitle title={title} collapsed={collapsed} />
       <div className="space-y-0.5">
-        {items.map((item) => (
+        {isMarkets ? <SidebarScreenerGroup pathname={pathname} collapsed={collapsed} /> : null}
+        {rows.map((item) => (
           <SidebarRow key={item.label} item={item} pathname={pathname} collapsed={collapsed} />
         ))}
       </div>

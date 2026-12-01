@@ -50,10 +50,10 @@ function formatAbsoluteDateUs(iso: string): string {
   return `${m} ${day}, ${y}`;
 }
 
-function formatPublishedLabel(iso: string): string {
+function formatPublishedLabel(iso: string, nowMs: number = Date.now()): string {
   const d = Date.parse(iso);
   if (!Number.isFinite(d)) return "";
-  const diffMs = Math.max(0, Date.now() - d);
+  const diffMs = Math.max(0, nowMs - d);
   const sec = Math.floor(diffMs / 1000);
   const min = Math.floor(sec / 60);
   const hr = Math.floor(min / 60);
@@ -65,6 +65,19 @@ function formatPublishedLabel(iso: string): string {
   if (hr >= 1) return `${hr}h ago`;
   if (min >= 1) return `${min}m ago`;
   return "Just now";
+}
+
+/**
+ * Relative "Xm ago" uses `Date.now()` — never render it on the server or the first
+ * client paint (hydrate). Same text node shape always; parents carry suppressHydrationWarning.
+ */
+function PublishedAtLabel({ iso }: { iso: string }) {
+  const absolute = useMemo(() => formatAbsoluteDateUs(iso), [iso]);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+  return <>{mounted ? formatPublishedLabel(iso) : absolute}</>;
 }
 
 function assetNewsSeeAllHref(sym: string, variant: "stock" | "crypto"): string {
@@ -146,7 +159,10 @@ function NewsListRowContent({ item }: { item: StockNewsArticle }) {
     <>
       <div className={cn(showThumb && NEWS_THUMB_TEXT_PAD_CLASS)}>
         <div className="mb-1 flex flex-wrap items-center gap-1.5">
-          <span className="text-[12px] text-fg-muted">{formatPublishedLabel(item.publishedAt)}</span>
+          <span className="text-[12px] text-fg-muted" suppressHydrationWarning>
+            <PublishedAtLabel iso={item.publishedAt} />
+          </span>
+
           <span className="inline-block size-1 shrink-0 rounded-full bg-stroke" aria-hidden />
           <NewsSourceLogo articleUrl={item.url} />
           <span className="text-[12px] font-medium text-fg">{item.source}</span>
@@ -189,7 +205,9 @@ function MobileNewsCard({
         <NewsSourceLogo articleUrl={item.url} />
         <span className="font-medium text-fg">{item.source}</span>
         <span className="inline-block size-1 shrink-0 rounded-full bg-stroke" aria-hidden />
-        {formatPublishedLabel(item.publishedAt)}
+        <span suppressHydrationWarning>
+          <PublishedAtLabel iso={item.publishedAt} />
+        </span>
       </p>
       <h3 className={cn("mt-2 shrink-0 group-hover:underline", MOBILE_NEWS_TITLE_CLASS)}>
         {decodeNewsTitle(item.title)}

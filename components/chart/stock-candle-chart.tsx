@@ -15,6 +15,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 
+import { CHART_PLOT_DOTS_PATTERN_CLASS } from "@/components/chart/overview-bottom-axis";
 import { CandleChartSkeleton } from "@/components/ui/chart-skeleton";
 import {
   fetchChartJsonCached,
@@ -24,6 +25,11 @@ import {
 import { CHART_PLOT_BACKGROUND_CLASS } from "@/lib/chart/fundamentals-chart-surface";
 import type { StockCandleInterval, StockCandlesResponse } from "@/lib/market/stock-candles";
 import type { StockChartRange } from "@/lib/market/stock-chart-types";
+import {
+  STOCK_VOLUME_HISTOGRAM_SCALE_MARGINS,
+  STOCK_VOLUME_PRICE_SCALE_BOTTOM,
+  stockVolumeBarColor,
+} from "@/lib/chart/stock-volume-wash";
 import { resolveFsColor, resolveFsColorWithAlpha } from "@/lib/theme/resolve-fs-color";
 import { cn } from "@/lib/utils";
 
@@ -33,7 +39,8 @@ type Candle = StockCandlesResponse["candles"][number];
 const STOCK_CANDLE_PREFETCH_RANGES: readonly StockChartRange[] = ["1D", "5D", "1M", "6M", "YTD", "1Y", "5Y", "ALL"];
 
 function stockCandlesApiPath(ticker: string, range: StockChartRange): string {
-  return `/api/stocks/${encodeURIComponent(ticker)}/candles?range=${encodeURIComponent(range)}`;
+  // `v=3` after feel-test alias tickers (`TSLA_YAHOO`) were wrongly 400'd by the candles route.
+  return `/api/stocks/${encodeURIComponent(ticker)}/candles?range=${encodeURIComponent(range)}&v=3`;
 }
 
 /** Client reuse window — intraday candles go stale faster than daily/weekly. */
@@ -58,8 +65,8 @@ function candleBucketStart(sec: number, interval: StockCandleInterval): number {
 }
 
 /** Neutral axis pill for crosshair price/time labels — readable on light and dark panels. */
-/** Volume stays in the background — candles carry the contrast. */
-const VOLUME_BAR_ALPHA = 0.2;
+/** Bump when volume chrome changes so Fast Refresh remounts the LW chart. */
+const VOLUME_STYLE_KEY = `wash-v6-${STOCK_VOLUME_PRICE_SCALE_BOTTOM}`;
 
 const FONT_FAMILY = "Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif";
 
@@ -83,6 +90,8 @@ function legendTime(sec: number, interval: StockCandleInterval): string {
 }
 
 const US_SESSION_CLOSE_MIN = 16 * 60;
+/** Multi-session 1D axis end (8:00 PM ET) — matches the Robinhood-style line chart. */
+const MULTI_SESSION_CLOSE_MIN = 20 * 60;
 const FIVE_MIN_SEC = 5 * 60;
 
 function nyMinutesOfDay(sec: number): number {
@@ -98,11 +107,16 @@ function nyMinutesOfDay(sec: number): number {
 }
 
 /**
- * Empty 5m slots from the last candle to the 16:00 ET close, so a forming session keeps the full-day time axis
+ * Empty 5m slots from the last candle to the session close, so a forming session keeps the full-day time axis
  * (like the 1D line chart) instead of stretching a handful of candles across the plot.
  */
-function sessionWhitespaceAfter(lastSec: number): { time: UTCTimestamp }[] {
-  const closeSec = lastSec + (US_SESSION_CLOSE_MIN - nyMinutesOfDay(lastSec)) * 60;
+function sessionWhitespaceAfter(
+  lastSec: number,
+  closeMin: number = US_SESSION_CLOSE_MIN,
+): { time: UTCTimestamp }[] {
+  const mins = nyMinutesOfDay(lastSec);
+  if (mins >= closeMin) return [];
+  const closeSec = lastSec + (closeMin - mins) * 60;
   const out: { time: UTCTimestamp }[] = [];
   for (let t = lastSec + FIVE_MIN_SEC; t < closeSec; t += FIVE_MIN_SEC) out.push({ time: t as UTCTimestamp });
   return out;
@@ -270,8 +284,7 @@ export function StockCandleChart({
     const el = wrapRef.current;
     if (!el) return;
 
-    // Match overview PriceChart chrome: stroke grid, muted dashed crosshair, surface-muted axis pills.
-    const gridLine = resolveFsColor("--fs-stroke");
+    // Match overview PriceChart chrome: muted dashed crosshair, surface-muted axis pills.
     const crosshairLine = resolveFsColorWithAlpha("--fs-fg-muted", 0.55);
     const axisLabelBg = resolveFsColor("--fs-surface-muted");
     const chart = createChart(el, {
@@ -284,11 +297,15 @@ export function StockCandleChart({
         fontFamily: FONT_FAMILY,
         attributionLogo: false,
       },
+      // Match overview PriceChart / sparkline: no stroke grid; dots live in CSS chrome.
       grid: {
-        vertLines: { visible: true, color: gridLine, style: LineStyle.Solid },
-        horzLines: { visible: true, color: gridLine, style: LineStyle.Solid },
+        vertLines: { visible: false },
+        horzLines: { visible: false },
       },
-      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.12, bottom: 0.26 } },
+      rightPriceScale: {
+        borderVisible: false,
+        scaleMargins: { top: 0.12, bottom: STOCK_VOLUME_PRICE_SCALE_BOTTOM },
+      },
       timeScale: {
         borderVisible: false,
         rightOffset: 2,
@@ -347,13 +364,15 @@ export function StockCandleChart({
       lastValueVisible: true,
     });
 
+    const volumeColor = stockVolumeBarColor();
     const volume = chart.addSeries(HistogramSeries, {
       priceScaleId: "volume",
       priceFormat: { type: "volume" },
       priceLineVisible: false,
       lastValueVisible: false,
+      color: volumeColor,
     });
-    chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 }, visible: false });
+    chart.priceScale("volume").applyOptions({ ...STOCK_VOLUME_HISTOGRAM_SCALE_MARGINS, visible: false });
 
     chart.subscribeCrosshairMove((param) => {
       setHoveredTime(param.time != null && param.seriesData.get(series) ? (param.time as number) : null);
@@ -374,14 +393,16 @@ export function StockCandleChart({
       volumeRef.current = null;
       fittedKeyRef.current = null;
     };
-  }, [height, interval]);
+  }, [height, interval, VOLUME_STYLE_KEY]);
 
   useEffect(() => {
     const series = seriesRef.current;
     const volume = volumeRef.current;
     if (!series || !volume) return;
     const lastTime = candles[candles.length - 1]?.time;
-    const sessionPadding = interval === "5m" && lastTime != null ? sessionWhitespaceAfter(lastTime) : [];
+    const closeMin = data?.multiSession ? MULTI_SESSION_CLOSE_MIN : US_SESSION_CLOSE_MIN;
+    const sessionPadding =
+      interval === "5m" && lastTime != null ? sessionWhitespaceAfter(lastTime, closeMin) : [];
     series.setData([
       ...candles.map((c) => ({
         time: c.time as UTCTimestamp,
@@ -392,23 +413,23 @@ export function StockCandleChart({
       })),
       ...sessionPadding,
     ]);
-    const volumeUp = resolveFsColorWithAlpha("--fs-up", VOLUME_BAR_ALPHA);
-    const volumeDown = resolveFsColorWithAlpha("--fs-down", VOLUME_BAR_ALPHA);
+    const volumeColor = stockVolumeBarColor();
+    volume.applyOptions({ color: volumeColor });
     volume.setData(
       candles.map((c) =>
         c.volume != null
-          ? { time: c.time as UTCTimestamp, value: c.volume, color: c.close >= c.open ? volumeUp : volumeDown }
+          ? { time: c.time as UTCTimestamp, value: c.volume, color: volumeColor }
           : { time: c.time as UTCTimestamp },
       ),
     );
     // `fixRightEdge` clamps to the last real candle and would drag the forming session back to the right edge.
     chartRef.current?.applyOptions({ timeScale: { fixRightEdge: sessionPadding.length === 0 } });
-    const fitKey = `${requestKey}|${interval}`;
+    const fitKey = `${requestKey}|${interval}|${data?.multiSession ? "ms" : "rth"}|${VOLUME_STYLE_KEY}`;
     if (candles.length && fittedKeyRef.current !== fitKey) {
       chartRef.current?.timeScale().fitContent();
       fittedKeyRef.current = fitKey;
     }
-  }, [candles, interval, requestKey]);
+  }, [candles, interval, requestKey, data?.multiSession, VOLUME_STYLE_KEY]);
 
   const hovered = hoveredTime != null ? candles.find((c) => c.time === hoveredTime) : undefined;
   const legendCandle = hovered ?? candles[candles.length - 1] ?? null;
@@ -417,6 +438,11 @@ export function StockCandleChart({
     <div className="relative w-full" style={{ height: height + 20 }}>
       {legendCandle && !loading ? <CandleLegend candle={legendCandle} interval={interval} /> : null}
       <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 z-0", CHART_PLOT_BACKGROUND_CLASS)} style={{ height }} aria-hidden />
+      <div
+        className={cn("pointer-events-none absolute inset-x-0 bottom-0 z-[1]", CHART_PLOT_DOTS_PATTERN_CLASS)}
+        style={{ height }}
+        aria-hidden
+      />
       <div ref={wrapRef} className="absolute inset-x-0 bottom-0 z-10" style={{ height }} />
       {loading ? (
         <div className="absolute inset-0 z-10">

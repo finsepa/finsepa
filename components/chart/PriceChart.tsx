@@ -61,6 +61,7 @@ import { pinCryptoRangeTipToLive } from "@/lib/chart/crypto-range-live-tip";
 import { fetchChartJsonCached, prefetchChartJsonWhenIdle } from "@/lib/chart/client-chart-json-cache";
 import { computeChartHeaderMetrics } from "@/components/chart/chart-display-metrics";
 import {
+  chartDataTimeExtent,
   horzTimeToUnixSeconds,
   nearestPointByTime,
   pointAtChartX,
@@ -99,11 +100,13 @@ import {
 import {
   appendLiveSessionNowTail,
   applyStock1DLiveSessionTimeScale,
+  applyStock1DMultiSessionTimeScale,
   fitOverviewChartTimeScale,
   filterStock1DLiveSessionPointsByTimeWindow,
   liveSessionSpanWhitespaceData,
   liveSpotToMinuteBar,
   mergeStockChartPointsByTime,
+  multiSessionSpanWhitespaceData,
   pinLiveSessionChartPointsToSpot,
   pinLiveWsMinuteChartTail,
   pinLiveWsPostMarketChartTail,
@@ -111,15 +114,28 @@ import {
   prepareStock1DLiveSessionChartPoints,
   resolveSessionOpenAnchorValue,
   resolveStock1DLiveSessionYmd,
+  resolveStock1DMultiSessionYmd,
   shouldUseStock1DLiveSessionChart,
+  splitStock1DMultiSessionPhases,
+  stockChartPointsHaveSessionPhases,
+  type Stock1DMultiSessionPhase,
   stock1DLiveSessionLineDataWithGapBreaks,
   stock1DUsesLiveSessionClock,
   stock1DLiveSessionPlotLeftPx,
+  stock1DMultiSessionPlotLeftPx,
   STOCK_1D_LIVE_CHART_POLL_MS,
   STOCK_1D_LIVE_SESSION_CLOCK_TICK_MS,
   STOCK_1D_LIVE_PRICE_POLL_MS,
   STOCK_1D_LIVE_SESSION_TZ,
 } from "@/lib/chart/stock-1d-live-session-chart";
+import {
+  mergeLiveSpotIntoMultiSessionPoints,
+  resolveStock1DSessionPhaseForHover,
+  stock1DSessionPhaseHoverDotClass,
+  stock1DSessionPhaseHoverDotColor,
+  stock1DSessionPhaseHoverLabel,
+  usesStock1DMultiSessionChart,
+} from "@/lib/market/stock-1d-multi-session";
 import { attachMobilePriceChartHaptics } from "@/lib/chart/mobile-chart-haptic";
 import {
   chartBarTimeForYmd,
@@ -161,7 +177,12 @@ import {
   formatCryptoUsd,
   formatCryptoUsdAxis,
 } from "@/lib/market/format-crypto-usd";
-import type { StockChartRange, StockChartPoint, StockChartSeries } from "@/lib/market/stock-chart-types";
+import type {
+  Stock1DSessionPhase,
+  StockChartRange,
+  StockChartPoint,
+  StockChartSeries,
+} from "@/lib/market/stock-chart-types";
 
 function formatStockPriceAxis(p: number): string {
   return p.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -217,7 +238,8 @@ type RangeChartPriceBadge = {
   left: number;
   top: number;
   label: string;
-  anchor: "start" | "center";
+  /** start = first print; center = range high; baseline = prior close on the open dash. */
+  anchor: "start" | "center" | "baseline";
 };
 
 /**
@@ -320,16 +342,23 @@ function layoutRangePriceBadge(
   point: StockChartPoint,
   anchor: RangeChartPriceBadge["anchor"],
   plotWidth: number,
-  liveSessionPlot?: { sessionYmd: string; timeZone: string } | null,
+  liveSessionPlot?: { sessionYmd: string; timeZone: string; multiSession?: boolean } | null,
 ): Pick<RangeChartPriceBadge, "left" | "top"> | null {
   let x: number | null = chart.timeScale().timeToCoordinate(point.time as UTCTimestamp);
   if (liveSessionPlot && isFiniteNumber(point.time)) {
-    const mapped = stock1DLiveSessionPlotLeftPx(
-      chart,
-      point.time,
-      liveSessionPlot.sessionYmd,
-      liveSessionPlot.timeZone,
-    );
+    const mapped = liveSessionPlot.multiSession
+      ? stock1DMultiSessionPlotLeftPx(
+          chart,
+          point.time,
+          liveSessionPlot.sessionYmd,
+          liveSessionPlot.timeZone,
+        )
+      : stock1DLiveSessionPlotLeftPx(
+          chart,
+          point.time,
+          liveSessionPlot.sessionYmd,
+          liveSessionPlot.timeZone,
+        );
     if (mapped != null) x = mapped;
   }
   const y = series.priceToCoordinate(point.value);
@@ -339,7 +368,7 @@ function layoutRangePriceBadge(
   const left =
     anchor === "center"
       ? Math.max(44, Math.min(plotWidth - 44, x))
-      : Math.max(0, x);
+      : Math.max(0, x); // start + baseline sit on the left edge
   return { left: Math.round(left), top: Math.round(y) };
 }
 
@@ -349,14 +378,12 @@ function resolveOverviewCrosshairLeftPx(
   fallbackX: number,
   stock1DLiveSession: boolean,
   liveSessionMeta: { ymd: string; timeZone: string } | null,
+  multiSession = false,
 ): number {
   if (stock1DLiveSession && liveSessionMeta && isFiniteNumber(barTime)) {
-    const mapped = stock1DLiveSessionPlotLeftPx(
-      chart,
-      barTime,
-      liveSessionMeta.ymd,
-      liveSessionMeta.timeZone,
-    );
+    const mapped = multiSession
+      ? stock1DMultiSessionPlotLeftPx(chart, barTime, liveSessionMeta.ymd, liveSessionMeta.timeZone)
+      : stock1DLiveSessionPlotLeftPx(chart, barTime, liveSessionMeta.ymd, liveSessionMeta.timeZone);
     if (mapped != null) return mapped;
   }
   const xCoord = chart.timeScale().timeToCoordinate(barTime as UTCTimestamp);
@@ -674,6 +701,18 @@ function removeYAxisTickLabels(series: MainPriceSeries | null, ticksRef: RefObje
   ticksRef.current = [];
 }
 
+/** Pixel gap: drop tick numbers that would shove the last-value badge off its dashed line. */
+const Y_AXIS_LAST_VALUE_BADGE_CLEARANCE_PX = 16;
+
+function seriesLastValueForAxisClearance(series: MainPriceSeries): number | null {
+  const data = series.data();
+  for (let i = data.length - 1; i >= 0; i--) {
+    const row = data[i] as { value?: number };
+    if (typeof row.value === "number" && Number.isFinite(row.value)) return row.value;
+  }
+  return null;
+}
+
 /** Evenly spaced right-axis numbers without extra grid lines. */
 function syncYAxisTickLabels(
   chart: IChartApi,
@@ -734,7 +773,21 @@ function syncYAxisTickLabels(
     }
   }
 
-  while (ticksRef.current.length > prices.length) {
+  // Keep gridlines on the full ladder; omit tick *numbers* near the tip so LWC doesn't
+  // shove the green last-value badge off the dashed price line (line at top of badge).
+  const tipPrice = seriesLastValueForAxisClearance(series);
+  const tipY =
+    tipPrice != null ? series.priceToCoordinate(tipPrice) : null;
+  const labelPrices =
+    tipY != null && Number.isFinite(Number(tipY))
+      ? prices.filter((price) => {
+          const y = series.priceToCoordinate(price);
+          if (y == null || !Number.isFinite(Number(y))) return true;
+          return Math.abs(Number(y) - Number(tipY)) >= Y_AXIS_LAST_VALUE_BADGE_CLEARANCE_PX;
+        })
+      : prices;
+
+  while (ticksRef.current.length > labelPrices.length) {
     const line = ticksRef.current.pop();
     if (line) {
       try {
@@ -746,8 +799,8 @@ function syncYAxisTickLabels(
   }
 
   const labelBg = axisBackdrop === "surface" ? resolveFsColor("--fs-surface") : chartPlotBackdropColor(chart);
-  for (let i = 0; i < prices.length; i++) {
-    const price = prices[i]!;
+  for (let i = 0; i < labelPrices.length; i++) {
+    const price = labelPrices[i]!;
     const existing = ticksRef.current[i];
     const opts = yAxisLabelOnlyOptions(labelBg);
     if (existing) {
@@ -777,7 +830,12 @@ function isTouchLikeChartDevice(): boolean {
 type OverviewHoverUi = {
   point: { x: number; y: number };
   price: number;
-  axisLabel: { leftPx: number; label: string };
+  axisLabel: {
+    leftPx: number;
+    label: string;
+    sublabel?: string | null;
+    sessionPhase?: Stock1DSessionPhase | null;
+  };
 };
 
 function overviewHoverUiEqual(a: OverviewHoverUi | null, b: OverviewHoverUi | null): boolean {
@@ -788,7 +846,9 @@ function overviewHoverUiEqual(a: OverviewHoverUi | null, b: OverviewHoverUi | nu
     a.point.y === b.point.y &&
     a.price === b.price &&
     a.axisLabel.leftPx === b.axisLabel.leftPx &&
-    a.axisLabel.label === b.axisLabel.label
+    a.axisLabel.label === b.axisLabel.label &&
+    (a.axisLabel.sublabel ?? null) === (b.axisLabel.sublabel ?? null) &&
+    (a.axisLabel.sessionPhase ?? null) === (b.axisLabel.sessionPhase ?? null)
   );
 }
 
@@ -800,6 +860,8 @@ function overviewBaselineOptions(
   /** Crypto asset charts: hide the colored last-price axis tag (header shows live price). */
   hideLastValueTag = false,
 ) {
+  // Dual green/red about `open` — sparkline above the dash is green, below is red.
+  const fills = baselineUpDownFillColors(variant);
   const base = {
     baseValue: { type: "price" as const, price: open },
     relativeGradient: relativeGradient && !lightweight,
@@ -818,7 +880,6 @@ function overviewBaselineOptions(
         : LastPriceAnimationMode.OnDataUpdate,
   };
   if (variant === "bright") {
-    const fills = baselineUpDownFillColors("bright");
     return {
       ...base,
       lastValueVisible: !lightweight && !hideLastValueTag,
@@ -833,9 +894,14 @@ function overviewBaselineOptions(
   return {
     ...base,
     lastValueVisible: false,
-    ...baselineUpDownFillColors("dim"),
+    ...fills,
     lastPriceAnimation: LastPriceAnimationMode.Disabled,
-    crosshairMarkerVisible: false,
+    // Multi-session: keep the hover disc on overnight/pre when scrubbing the dim segment.
+    crosshairMarkerVisible: !lightweight,
+    crosshairMarkerRadius: 5,
+    crosshairMarkerBorderColor: resolveFsColor("--fs-up"),
+    crosshairMarkerBackgroundColor: chartMarkerDiscFillColor(),
+    crosshairMarkerBorderWidth: 2,
   };
 }
 
@@ -1121,10 +1187,25 @@ export function PriceChart({
   const syncQuarterBandLayoutsRef = useRef<(() => void) | null>(null);
   const holdingsQuarterBandsRef = useRef(holdingsQuarterBands);
   const [quarterBandLayouts, setQuarterBandLayouts] = useState<QuarterBandPixelLayout[]>([]);
+  /** Fixed per-phase BaselineSeries — hover only toggles bright/dim styles (no setData). */
   const splitSeriesBundleRef = useRef<{
-    left: ISeriesApi<"Baseline">;
-    mid: ISeriesApi<"Baseline">;
-    right: ISeriesApi<"Baseline">;
+    byPhase: Map<Stock1DMultiSessionPhase, ISeriesApi<"Baseline">>;
+    order: Stock1DMultiSessionPhase[];
+    latest: Stock1DMultiSessionPhase;
+    /** Tip / markers / price-lines host (always the latest phase series). */
+    tip: ISeriesApi<"Baseline">;
+  } | null>(null);
+  /** Multi-session hover: phase under cursor (`null` / `__latest__` = idle latest bright). */
+  const multiSessionHighlightPhaseRef = useRef<string | null>(null);
+  const applyMultiSessionHighlightRef = useRef<(phase: StockChartPoint["sessionPhase"] | null) => void>(
+    () => {},
+  );
+  const multiSessionPaintOptsRef = useRef<{
+    open: number;
+    relGrad: boolean;
+    hideBottomFill: boolean;
+    hideTopFill: boolean;
+    autoscaleWithPrior: (original: () => AutoscaleInfo | null) => AutoscaleInfo | null;
   } | null>(null);
   const pointsRef = useRef<StockChartPoint[]>([]);
   const liveSessionChartMetaRef = useRef<{
@@ -1241,6 +1322,21 @@ export function PriceChart({
     if (kind === "crypto" && range !== "1D" && !holdingsStyle && series === "price") {
       return pinCryptoRangeTipToLive(chartSourcePoints, livePriceBadgeUsd, Math.floor(Date.now() / 1000))
         .points;
+    }
+    // JPM/TSLA: Robinhood-style multi-session 1D — pin live tip onto the 12a–8p line.
+    if (
+      kind === "stock" &&
+      range === "1D" &&
+      !holdingsStyle &&
+      series === "price" &&
+      stockChartPointsHaveSessionPhases(chartSourcePoints)
+    ) {
+      return mergeLiveSpotIntoMultiSessionPoints(
+        chartSourcePoints,
+        liveSpotUsd,
+        now,
+        livePostMarketTailTimeUnix,
+      );
     }
     // Live share-price pin only for Price series — market cap / return stay last-session EODHD.
     if (
@@ -1360,6 +1456,9 @@ export function PriceChart({
   const [containerWidth, setContainerWidth] = useState(0);
   const [rangeOpenBadge, setRangeOpenBadge] = useState<RangeChartPriceBadge | null>(null);
   const [rangeHighBadge, setRangeHighBadge] = useState<RangeChartPriceBadge | null>(null);
+  const [rangePriorCloseBadge, setRangePriorCloseBadge] = useState<RangeChartPriceBadge | null>(null);
+  const previousCloseBaselineRef = useRef(previousCloseBaseline);
+  previousCloseBaselineRef.current = previousCloseBaseline;
   const livePriceBadgeUsdRef = useRef(livePriceBadgeUsd);
   livePriceBadgeUsdRef.current = livePriceBadgeUsd;
   const livePriceBadgeLineRef = useRef<LivePriceBadgeLine | null>(null);
@@ -1409,9 +1508,18 @@ export function PriceChart({
   const holdingsDeferredMarkersRef = useRef<SeriesMarker<UTCTimestamp>[]>([]);
   const tooltipByDateRef = useRef<Map<string, string[]>>(new Map());
   const dimOverlayRef = useRef<HTMLDivElement>(null);
+  const stock1DMultiSession = useMemo(
+    () => !fx && !holdingsStyle && range === "1D" && stockChartPointsHaveSessionPhases(points),
+    [fx, holdingsStyle, range, points],
+  );
+
   const stock1DLiveSession = useMemo(
-    () => !fx && shouldUseStock1DLiveSessionChart(kind, range, points, holdingsStyle),
-    [fx, kind, range, points, holdingsStyle],
+    () =>
+      !fx &&
+      shouldUseStock1DLiveSessionChart(kind, range, points, holdingsStyle) &&
+      // Multi-session tip charts own the 12a–8p pin — not the 9:30–16:00 live-session axis.
+      !stock1DMultiSession,
+    [fx, kind, range, points, holdingsStyle, stock1DMultiSession],
   );
 
   /** Live 24/7 crypto 1D (BTC): Google-Finance-style rolling-24h hour axis + subtle gridlines. */
@@ -1451,14 +1559,19 @@ export function PriceChart({
   }, [logPriceScale]);
 
   const overviewBottomAxisMode = useMemo(() => {
-    if (stock1DLiveSession) return "hour" as const;
+    if (stock1DLiveSession || stock1DMultiSession) return "hour" as const;
     return resolveOverviewBottomAxisMode(range, chartPoints);
-  }, [range, chartPoints, stock1DLiveSession]);
+  }, [range, chartPoints, stock1DLiveSession, stock1DMultiSession]);
 
   const stock1DLiveSessionRef = useRef(stock1DLiveSession);
   useEffect(() => {
     stock1DLiveSessionRef.current = stock1DLiveSession;
   }, [stock1DLiveSession]);
+
+  const stock1DMultiSessionRef = useRef(stock1DMultiSession);
+  useEffect(() => {
+    stock1DMultiSessionRef.current = stock1DMultiSession;
+  }, [stock1DMultiSession]);
 
   const liveSpotUsdRef = useRef(liveSpotUsd);
   useEffect(() => {
@@ -1525,16 +1638,17 @@ export function PriceChart({
   const periodAxisSyncOptions = useMemo(
     (): OverviewPeriodAxisSyncOptions => ({
       stock1DLiveSession,
+      stock1DMultiSession,
       liveSessionMinute,
       cryptoLive1D: cryptoLive1DAxis,
     }),
-    [stock1DLiveSession, liveSessionMinute, cryptoLive1DAxis],
+    [stock1DLiveSession, stock1DMultiSession, liveSessionMinute, cryptoLive1DAxis],
   );
   const periodAxisSyncOptionsRef = useRef(periodAxisSyncOptions);
   periodAxisSyncOptionsRef.current = periodAxisSyncOptions;
 
   const syncLiveSessionAxisLabels = useCallback(() => {
-    if (!stock1DLiveSessionRef.current) return;
+    if (!stock1DLiveSessionRef.current && !stock1DMultiSessionRef.current) return;
     const c = chartRef.current;
     const meta = liveSessionChartMetaRef.current;
     if (!c || !meta || holdingsStyleRef.current || hoverTimeRef.current != null) return;
@@ -1546,7 +1660,9 @@ export function PriceChart({
         meta.timeZone,
         "hour",
         containerWidthRef.current,
-        { stock1DLiveSession: true, liveSessionMinute: liveSessionMinuteRef.current },
+        stock1DMultiSessionRef.current
+          ? { stock1DMultiSession: true }
+          : { stock1DLiveSession: true, liveSessionMinute: liveSessionMinuteRef.current },
       ),
     );
     syncRangePriceBadgesRef.current?.();
@@ -1556,10 +1672,16 @@ export function PriceChart({
   syncLiveSessionAxisLabelsRef.current = syncLiveSessionAxisLabels;
 
   const pinLiveSessionTimeScaleAndSyncAxis = useCallback(() => {
-    if (!stock1DLiveSessionRef.current) return;
+    if (!stock1DLiveSessionRef.current && !stock1DMultiSessionRef.current) return;
     const c = chartRef.current;
     const meta = liveSessionChartMetaRef.current;
     if (!c || !meta || holdingsStyleRef.current || hoverTimeRef.current != null) return;
+    if (stock1DMultiSessionRef.current) {
+      applyStock1DMultiSessionTimeScale(c, meta.ymd, meta.timeZone, () =>
+        syncLiveSessionAxisLabelsRef.current?.(),
+      );
+      return;
+    }
     applyStock1DLiveSessionTimeScale(
       c,
       meta.ymd,
@@ -1573,6 +1695,16 @@ export function PriceChart({
   pinLiveSessionTimeScaleAndSyncAxisRef.current = pinLiveSessionTimeScaleAndSyncAxis;
 
   const fitChartTimeScale = useCallback((chart: IChartApi, containerWidthPx: number, pointCount: number) => {
+    if (stock1DMultiSessionRef.current) {
+      const meta = liveSessionChartMetaRef.current;
+      const ymd = meta?.ymd ?? resolveStock1DMultiSessionYmd(pointsRef.current);
+      if (ymd) {
+        applyStock1DMultiSessionTimeScale(chart, ymd, meta?.timeZone ?? STOCK_1D_LIVE_SESSION_TZ, () =>
+          syncLiveSessionAxisLabelsRef.current?.(),
+        );
+        return;
+      }
+    }
     if (stock1DLiveSessionRef.current) {
       const meta = liveSessionChartMetaRef.current;
       const ymd =
@@ -1697,9 +1829,30 @@ export function PriceChart({
         const rect = host.getBoundingClientRect();
         const x = clientX - rect.left;
         const y = clientY - rect.top;
-        const bar = pointAtChartX(chart, pointsRef.current, x);
+        let bar = pointAtChartX(chart, pointsRef.current, x);
+        let scrubX = x;
+        if (stock1DLiveSessionRef.current || stock1DMultiSessionRef.current) {
+          const extent = chartDataTimeExtent(pointsRef.current);
+          if (!extent) {
+            mobileScrubClearRef.current?.();
+            return;
+          }
+          const firstX = chart.timeScale().timeToCoordinate(extent.first as UTCTimestamp);
+          const lastX = chart.timeScale().timeToCoordinate(extent.last as UTCTimestamp);
+          if (firstX != null && lastX != null) {
+            const lo = Math.min(Number(firstX), Number(lastX));
+            const hi = Math.max(Number(firstX), Number(lastX));
+            if (x > hi + 6) {
+              bar = nearestPointByTime(pointsRef.current, extent.last);
+              scrubX = hi;
+            } else if (x < lo - 6) {
+              bar = nearestPointByTime(pointsRef.current, extent.first);
+              scrubX = lo;
+            }
+          }
+        }
         if (bar && isFiniteNumber(bar.time) && isFiniteNumber(bar.value)) {
-          apply({ x, y }, bar);
+          apply({ x: scrubX, y }, bar);
         }
       },
       onScrubEnd: () => {
@@ -1714,7 +1867,7 @@ export function PriceChart({
     if (!chart) return;
     const hide = shouldHideMobileYAxisLabels(containerWidth);
     hideMobileYAxisLabelsRef.current = hide;
-    const liveSession = stock1DLiveSessionRef.current;
+    const liveSession = stock1DLiveSessionRef.current || stock1DMultiSessionRef.current;
     chart.applyOptions({
       ...mobileOverviewChartScaleOptions(containerWidth),
       // Keep native time ticks off when using the custom bottom axis; otherwise we render
@@ -1773,7 +1926,11 @@ export function PriceChart({
           crosshairMarkerVisible: !hide,
         });
         const sessionOpen = sessionOpenPriceRef.current;
-        if (stock1DLiveSessionRef.current && sessionOpen != null && Number.isFinite(sessionOpen)) {
+        if (
+          (stock1DLiveSessionRef.current || stock1DMultiSessionRef.current) &&
+          sessionOpen != null &&
+          Number.isFinite(sessionOpen)
+        ) {
           applyLiveSessionSeriesBadgeOptions(series, hide);
         } else {
           series.applyOptions({ priceLineVisible: false });
@@ -1847,7 +2004,7 @@ export function PriceChart({
     if (!useCustomBottomAxis || holdingsStyle || loading) return;
     const c = chartRef.current;
     if (!c || hoverTimeRef.current != null || pointsRef.current.length === 0) return;
-    if (stock1DLiveSessionRef.current) {
+    if (stock1DLiveSessionRef.current || stock1DMultiSessionRef.current) {
       pinLiveSessionTimeScaleAndSyncAxisRef.current?.();
       return;
     }
@@ -1975,7 +2132,8 @@ export function PriceChart({
     const draft = overviewHoverDraftRef.current;
     setOverviewHover((prev) => (overviewHoverUiEqual(prev, draft) ? prev : draft));
     if (dimOverlayRef.current) {
-      if (draft) {
+      // Multi-session feel-test: no right-of-cursor dim (matches Yahoo/RH scrub; avoids opacity flash).
+      if (draft && !stock1DMultiSessionRef.current) {
         dimOverlayRef.current.style.display = "";
         dimOverlayRef.current.style.left = `${Math.max(0, draft.point.x)}px`;
       } else {
@@ -1990,6 +2148,9 @@ export function PriceChart({
     }
   }, [flushOverviewHover]);
 
+  const restoreTipPriceLineChromeRef = useRef<() => void>(() => {});
+  const clearPinnedHoverKeyRef = useRef<() => void>(() => {});
+
   const clearOverviewHover = useCallback(() => {
     overviewHoverDraftRef.current = null;
     if (overviewHoverRafRef.current) {
@@ -1998,6 +2159,10 @@ export function PriceChart({
     }
     setOverviewHover(null);
     clearMobileOverviewCrosshairDom();
+    // Idle: latest session bright again; keep the current-price dash on the tip.
+    applyMultiSessionHighlightRef.current?.(null);
+    clearPinnedHoverKeyRef.current();
+    restoreTipPriceLineChromeRef.current();
   }, [clearMobileOverviewCrosshairDom]);
 
   // Allow SSR/session seed only once per asset — range switches must fetch + skeleton (no stale 24H flash).
@@ -2150,7 +2315,7 @@ export function PriceChart({
       if (!useCustomBottomAxis || loadingRef.current) return;
       const c = chartRef.current;
       if (!c || hoverTimeRef.current != null || pointsRef.current.length === 0) return;
-      if (stock1DLiveSessionRef.current) {
+      if (stock1DLiveSessionRef.current || stock1DMultiSessionRef.current) {
         pinLiveSessionTimeScaleAndSyncAxisRef.current?.();
         return;
       }
@@ -2298,8 +2463,12 @@ export function PriceChart({
     ) => {
       mobileHoverPointRef.current = point;
       if (dimOverlayRef.current) {
-        dimOverlayRef.current.style.display = "";
-        dimOverlayRef.current.style.left = `${Math.max(0, point.x)}px`;
+        if (stock1DMultiSessionRef.current) {
+          dimOverlayRef.current.style.display = "none";
+        } else {
+          dimOverlayRef.current.style.display = "";
+          dimOverlayRef.current.style.left = `${Math.max(0, point.x)}px`;
+        }
       }
       const timeUnix = chartPointDisplayUnix(nearBar, overviewBottomAxisModeRef.current);
       const periodLabel = overviewCrosshairLabelByBarTimeRef.current?.get(nearBar.time)?.trim() || null;
@@ -2312,26 +2481,132 @@ export function PriceChart({
       }
     };
 
+    /**
+     * Hover marker only — green/red vs baseline for the point under the cursor.
+     * Never touch the tip series' last-price dashed line (that stays on the live tip).
+     */
+    const syncHoverMarkerColor = (series: MainPriceSeries, value: number) => {
+      const opts = series.options() as {
+        baseValue?: { price?: number };
+        crosshairMarkerBorderColor?: string;
+      };
+      const base = opts.baseValue?.price;
+      if (typeof base !== "number" || !Number.isFinite(base)) return;
+      const color = resolveFsColor(value >= base ? "--fs-up" : "--fs-down");
+      if (opts.crosshairMarkerBorderColor === color) return;
+      series.applyOptions({ crosshairMarkerBorderColor: color });
+    };
+
+    /** Re-assert tip dashed-line color from the live tip (not the hovered bar). */
+    const restoreTipPriceLineChrome = () => {
+      const tipSeries = splitSeriesBundleRef.current?.tip ?? seriesRef.current;
+      const tipVal = pointsRef.current.at(-1)?.value;
+      if (!tipSeries || tipVal == null || !Number.isFinite(tipVal)) return;
+      syncLiveSessionTipChrome(tipSeries, tipVal);
+    };
+    restoreTipPriceLineChromeRef.current = restoreTipPriceLineChrome;
+
+    /** `setCrosshairPosition` / `applyOptions` re-enter `subscribeCrosshairMove` — bail out. */
+    let suppressCrosshairHandler = false;
+    let lastPinnedHoverKey: string | null = null;
+    clearPinnedHoverKeyRef.current = () => {
+      lastPinnedHoverKey = null;
+    };
+
     mobileScrubApplyRef.current = (point, nearBar) => {
       crosshairHoveredRef.current = true;
       hoverTimeRef.current = nearBar.time as Time;
+      if (stock1DMultiSessionRef.current) {
+        applyMultiSessionHighlightRef.current?.(nearBar.sessionPhase ?? null);
+      }
       applyMobileOverviewCrosshair(point, nearBar);
     };
     mobileScrubClearRef.current = () => {
       crosshairHoveredRef.current = false;
       hoverTimeRef.current = null;
+      lastPinnedHoverKey = null;
       clearMobileOverviewCrosshairDom();
+      applyMultiSessionHighlightRef.current?.(null);
+      restoreTipPriceLineChrome();
+    };
+    /**
+     * Live / multi-session 1D: empty axis after the tip. Past the last print → pin to tip;
+     * before the first print → pin to start (Robinhood-style clamp).
+     */
+    const clampPinnedSessionHoverBar = (pointerX: number): StockChartPoint | null => {
+      if (!stock1DLiveSessionRef.current && !stock1DMultiSessionRef.current) return null;
+      const extent = chartDataTimeExtent(pointsRef.current);
+      if (!extent) return null;
+      const firstX = chart.timeScale().timeToCoordinate(extent.first as UTCTimestamp);
+      const lastX = chart.timeScale().timeToCoordinate(extent.last as UTCTimestamp);
+      if (firstX == null || lastX == null) return null;
+      const lo = Math.min(Number(firstX), Number(lastX));
+      const hi = Math.max(Number(firstX), Number(lastX));
+      if (pointerX > hi + 6) return nearestPointByTime(pointsRef.current, extent.last);
+      if (pointerX < lo - 6) return nearestPointByTime(pointsRef.current, extent.first);
+      return null;
     };
 
-    /**
-     * Baseline hover tip + live dashed last-price line: green above the baseline, red below
-     * (LWC paints one fixed marker/line color). Live ticks re-apply series options and can reset
-     * the marker to green — always sync from the live tip value.
-     */
-    const syncBaselineMarkerColor = (series: MainPriceSeries, value: number) => {
-      syncLiveSessionTipChrome(series, value);
+    const applyOverviewPinnedHover = (
+      nearBar: StockChartPoint,
+      pointer: { x: number; y: number },
+      series: MainPriceSeries,
+    ) => {
+      crosshairHoveredRef.current = true;
+      hoverTimeRef.current = nearBar.time as Time;
+      const sessionPhase = stock1DMultiSessionRef.current
+        ? resolveStock1DSessionPhaseForHover(nearBar)
+        : null;
+      if (stock1DMultiSessionRef.current) {
+        applyMultiSessionHighlightRef.current?.(sessionPhase);
+      }
+      // Multi-session: marker must target the phase series that owns this bar (tip alone misses pre/RTH).
+      let markerSeries = series;
+      if (stock1DMultiSessionRef.current && sessionPhase) {
+        const phaseSeries = splitSeriesBundleRef.current?.byPhase.get(
+          sessionPhase as Stock1DMultiSessionPhase,
+        );
+        if (phaseSeries) markerSeries = phaseSeries;
+      }
+      syncHoverMarkerColor(markerSeries, nearBar.value);
+      const pinKey = `${nearBar.time}|${nearBar.value}|${sessionPhase ?? ""}`;
+      if (lastPinnedHoverKey !== pinKey) {
+        lastPinnedHoverKey = pinKey;
+        suppressCrosshairHandler = true;
+        try {
+          chart.setCrosshairPosition(nearBar.value, nearBar.time as Time, markerSeries);
+        } catch {
+          /* ignore */
+        } finally {
+          suppressCrosshairHandler = false;
+        }
+      }
+      if (hideMobileYAxisLabelsRef.current) {
+        applyMobileOverviewCrosshair(pointer, nearBar);
+        return;
+      }
+      const xCoord = chart.timeScale().timeToCoordinate(nearBar.time as UTCTimestamp);
+      const leftPx = resolveOverviewCrosshairLeftPx(
+        chart,
+        nearBar.time,
+        xCoord != null && Number.isFinite(xCoord) ? xCoord : pointer.x,
+        stock1DLiveSessionRef.current || stock1DMultiSessionRef.current,
+        liveSessionChartMetaRef.current,
+        stock1DMultiSessionRef.current,
+      );
+      const label = overviewCrosshairLabelByBarTimeRef.current?.get(nearBar.time) ?? "";
+      const sublabel = stock1DSessionPhaseHoverLabel(sessionPhase);
+      const tipX = xCoord != null && Number.isFinite(xCoord) ? Number(xCoord) : pointer.x;
+      overviewHoverDraftRef.current = {
+        point: { x: tipX, y: pointer.y },
+        price: nearBar.value,
+        axisLabel: { leftPx, label, sublabel, sessionPhase },
+      };
+      scheduleOverviewHoverFlush();
     };
+
     const onCrosshairMove = (param: MouseEventParams) => {
+      if (suppressCrosshairHandler) return;
       const s = seriesRef.current;
       if (!s) return;
       // Magnet can snap Y slightly above the pane at range highs. Holdings still
@@ -2344,14 +2619,28 @@ export function PriceChart({
         const wasHovered = crosshairHoveredRef.current;
         crosshairHoveredRef.current = false;
         hoverTimeRef.current = null;
+        lastPinnedHoverKey = null;
         if (holdingsStyleRef.current) {
           clearHoldingsHoverDom();
         } else if (hideMobileYAxisLabelsRef.current) {
           clearMobileOverviewCrosshairDom();
+          applyMultiSessionHighlightRef.current?.(null);
+          restoreTipPriceLineChrome();
         } else {
           clearOverviewHover();
         }
         return;
+      }
+      if (!holdingsStyleRef.current) {
+        const clamped = clampPinnedSessionHoverBar(param.point.x);
+        if (
+          clamped &&
+          isFiniteNumber(clamped.time) &&
+          isFiniteNumber(clamped.value)
+        ) {
+          applyOverviewPinnedHover(clamped, { x: param.point.x, y: param.point.y }, s);
+          return;
+        }
       }
       // Long holdings ranges leave gaps between weekly/monthly bars. Magnet + nearest-x
       // lookup still produce a tooltip when `param.time` is missing between points.
@@ -2359,8 +2648,11 @@ export function PriceChart({
         const wasHovered = crosshairHoveredRef.current;
         crosshairHoveredRef.current = false;
         hoverTimeRef.current = null;
+        lastPinnedHoverKey = null;
         if (hideMobileYAxisLabelsRef.current) {
           clearMobileOverviewCrosshairDom();
+          applyMultiSessionHighlightRef.current?.(null);
+          restoreTipPriceLineChrome();
         } else {
           clearOverviewHover();
         }
@@ -2371,37 +2663,16 @@ export function PriceChart({
         const sec = horzTimeToUnixSeconds(param.time as Time);
         const nearBar = sec != null ? nearestPointByTime(pointsRef.current, sec) : null;
         if (nearBar && isFiniteNumber(nearBar.time) && isFiniteNumber(nearBar.value)) {
-          crosshairHoveredRef.current = true;
-          hoverTimeRef.current = param.time as Time;
-          syncBaselineMarkerColor(s, nearBar.value);
-          if (hideMobileYAxisLabelsRef.current) {
-            applyMobileOverviewCrosshair(
-              { x: param.point.x, y: param.point.y },
-              nearBar,
-            );
-          } else {
-            const xCoord = chart.timeScale().timeToCoordinate(nearBar.time as UTCTimestamp);
-            const leftPx = resolveOverviewCrosshairLeftPx(
-              chart,
-              nearBar.time,
-              xCoord != null && Number.isFinite(xCoord) ? xCoord : param.point.x,
-              stock1DLiveSessionRef.current,
-              liveSessionChartMetaRef.current,
-            );
-            const label = overviewCrosshairLabelByBarTimeRef.current?.get(nearBar.time) ?? "";
-            overviewHoverDraftRef.current = {
-              point: { x: param.point.x, y: param.point.y },
-              price: nearBar.value,
-              axisLabel: { leftPx, label },
-            };
-            scheduleOverviewHoverFlush();
-          }
+          applyOverviewPinnedHover(nearBar, { x: param.point.x, y: param.point.y }, s);
         } else {
           const wasHovered = crosshairHoveredRef.current;
           crosshairHoveredRef.current = false;
           hoverTimeRef.current = null;
+          lastPinnedHoverKey = null;
           if (hideMobileYAxisLabelsRef.current) {
             clearMobileOverviewCrosshairDom();
+            applyMultiSessionHighlightRef.current?.(null);
+            restoreTipPriceLineChrome();
           } else {
             clearOverviewHover();
             if (wasHovered) resyncPeriodAxisLabels();
@@ -2445,8 +2716,9 @@ export function PriceChart({
           chart,
           barTime,
           xCoord != null && Number.isFinite(xCoord) ? xCoord : nextPt.x,
-          stock1DLiveSessionRef.current,
+          stock1DLiveSessionRef.current || stock1DMultiSessionRef.current,
           liveSessionChartMetaRef.current,
+          stock1DMultiSessionRef.current,
         );
         const label = overviewCrosshairLabelByBarTimeRef.current?.get(barTime) ?? "";
         holdingsHoverDraftRef.current = {
@@ -2516,11 +2788,13 @@ export function PriceChart({
       ) {
         commitRangePriceBadge(setRangeOpenBadge, null);
         commitRangePriceBadge(setRangeHighBadge, null);
+        commitRangePriceBadge(setRangePriorCloseBadge, null);
         return;
       }
       if (holdingsStyleRef.current) {
         commitRangePriceBadge(setRangeOpenBadge, null);
         commitRangePriceBadge(setRangeHighBadge, null);
+        commitRangePriceBadge(setRangePriorCloseBadge, null);
         return;
       }
       const chart = chartRef.current;
@@ -2528,6 +2802,7 @@ export function PriceChart({
       if (!chart || !s) {
         commitRangePriceBadge(setRangeOpenBadge, null);
         commitRangePriceBadge(setRangeHighBadge, null);
+        commitRangePriceBadge(setRangePriorCloseBadge, null);
         return;
       }
       const pts = pointsRef.current.filter((p) => isFiniteNumber(p.time) && isFiniteNumber(p.value));
@@ -2535,15 +2810,18 @@ export function PriceChart({
       if (!first) {
         commitRangePriceBadge(setRangeOpenBadge, null);
         commitRangePriceBadge(setRangeHighBadge, null);
+        commitRangePriceBadge(setRangePriorCloseBadge, null);
         return;
       }
       const plotWidth = containerRef.current?.clientWidth ?? chart.paneSize(0).width;
       const metric = chartMetricSeriesRef.current;
       const liveSessionPlot =
-        stock1DLiveSessionRef.current && liveSessionChartMetaRef.current
+        (stock1DLiveSessionRef.current || stock1DMultiSessionRef.current) &&
+        liveSessionChartMetaRef.current
           ? {
               sessionYmd: liveSessionChartMetaRef.current.ymd,
               timeZone: liveSessionChartMetaRef.current.timeZone,
+              multiSession: stock1DMultiSessionRef.current,
             }
           : null;
       const openLayout = layoutRangePriceBadge(chart, s, first, "start", plotWidth, liveSessionPlot);
@@ -2576,6 +2854,39 @@ export function PriceChart({
               }
             : null,
         );
+      }
+
+      // Prior-close badge on the open dash (left) — same anchor as header day %.
+      const priorClose = previousCloseBaselineRef.current;
+      const showPriorCloseBadge =
+        rangeRef.current === "1D" &&
+        kindRef.current === "stock" &&
+        metric === "price" &&
+        isFiniteNumber(priorClose) &&
+        priorClose > 0 &&
+        Math.abs(priorClose - first.value) > 0.005;
+      if (showPriorCloseBadge) {
+        const priorPt: StockChartPoint = { time: first.time, value: priorClose };
+        const priorLayout = layoutRangePriceBadge(
+          chart,
+          s,
+          priorPt,
+          "baseline",
+          plotWidth,
+          liveSessionPlot,
+        );
+        commitRangePriceBadge(
+          setRangePriorCloseBadge,
+          priorLayout
+            ? {
+                ...priorLayout,
+                label: formatOverviewChartAxisValue(priorClose, kindRef.current, metric, fxRef.current),
+                anchor: "baseline",
+              }
+            : null,
+        );
+      } else {
+        commitRangePriceBadge(setRangePriorCloseBadge, null);
       }
 
       syncLivePriceBadgeRef.current();
@@ -2679,6 +2990,7 @@ export function PriceChart({
       overviewInBarMarkersRef.current = null;
       commitRangePriceBadge(setRangeOpenBadge, null);
       commitRangePriceBadge(setRangeHighBadge, null);
+      commitRangePriceBadge(setRangePriorCloseBadge, null);
       if (!screenshotPreviewMode) {
         chart.unsubscribeCrosshairMove(onCrosshairMove);
       }
@@ -2781,6 +3093,7 @@ export function PriceChart({
     clearMobileOverviewCrosshairDom();
     commitRangePriceBadge(setRangeOpenBadge, null);
     commitRangePriceBadge(setRangeHighBadge, null);
+    commitRangePriceBadge(setRangePriorCloseBadge, null);
     overviewInBarMarkersRef.current = null;
     try {
       seriesRef.current?.setData([]);
@@ -3069,6 +3382,42 @@ export function PriceChart({
     };
   }, [holdingsStyle, kind, range, series, symbol, screenshotPreviewMode, liveSessionMinute, initialChart]);
 
+  // JPM/TSLA multi-session 1D: refresh Yahoo pre/post bars ~60s so the line fills L→R through the day.
+  useEffect(() => {
+    if (holdingsStyle || kind !== "stock" || range !== "1D" || screenshotPreviewMode) return;
+    if (series !== "price") return;
+    if (!usesStock1DMultiSessionChart(symbol)) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (document.hidden) return;
+      const path = `/api/stocks/${encodeURIComponent(symbol)}/chart?range=1D&series=${encodeURIComponent(series)}`;
+      try {
+        const json = await fetchShared1DChartJson(path);
+        if (!json || cancelled) return;
+        const next = Array.isArray(json.points) ? json.points : [];
+        if (typeof json.liveSessionMinute === "boolean" && !cancelled) {
+          setLiveSessionMinute(json.liveSessionMinute);
+        }
+        if (next.length && !cancelled) {
+          setPoints((prev) => applyStockChartApiPoints(prev, next, false));
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    void poll();
+    const id = window.setInterval(() => void poll(), STOCK_1D_LIVE_CHART_POLL_MS);
+    const onVisibility = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [holdingsStyle, kind, range, series, symbol, screenshotPreviewMode]);
+
   // Live crypto 1D (BTC/ETH allowlist) — rolling last 24h, refresh ~60s. Separate from stock session logic:
   // crypto is 24/7, so no market-session gating. Full-replace the series each poll.
   useEffect(() => {
@@ -3122,25 +3471,27 @@ export function PriceChart({
       if (!bundle) return;
       if (baselinePriceLineRef.current) {
         try {
-          bundle.mid.removePriceLine(baselinePriceLineRef.current);
-          clearDashedPriceLine(bundle.mid);
+          bundle.tip.removePriceLine(baselinePriceLineRef.current);
+          clearDashedPriceLine(bundle.tip);
         } catch {
           /* ignore */
         }
         baselinePriceLineRef.current = null;
       }
-      removeScaleBoundsPriceLines(bundle.mid, scaleTopPriceLineRef, scaleBottomPriceLineRef);
-      removeSessionHighLowPriceLines(bundle.mid, sessionHighPriceLineRef, sessionLowPriceLineRef);
+      removeScaleBoundsPriceLines(bundle.tip, scaleTopPriceLineRef, scaleBottomPriceLineRef);
+      removeSessionHighLowPriceLines(bundle.tip, sessionHighPriceLineRef, sessionLowPriceLineRef);
       markersRef.current = null;
       overviewInBarMarkersRef.current = null;
-      try {
-        chart.removeSeries(bundle.left);
-        chart.removeSeries(bundle.right);
-        chart.removeSeries(bundle.mid);
-      } catch {
-        /* ignore */
+      for (const phaseSeries of bundle.byPhase.values()) {
+        try {
+          chart.removeSeries(phaseSeries);
+        } catch {
+          /* ignore */
+        }
       }
       splitSeriesBundleRef.current = null;
+      applyMultiSessionHighlightRef.current = () => {};
+      multiSessionPaintOptsRef.current = null;
       seriesRef.current = null;
     };
 
@@ -3233,6 +3584,8 @@ export function PriceChart({
         ? stock1DLiveSessionLineDataWithGapBreaks(valued)
         : valuedLineData;
 
+    const multiSessionChart = stockChartPointsHaveSessionPhases(sessionChartPoints);
+    // Multi-session + normal 1D: dashed open = prior regular close (matches header “At close” %).
     const prevCloseBase =
       !holdingsStyleRef.current &&
       rangeRef.current === "1D" &&
@@ -3380,14 +3733,14 @@ export function PriceChart({
 
     removeCostLine();
 
-    removeSplitBundle();
+    const useMultiSessionChart = stock1DMultiSessionRef.current || multiSessionChart;
+    const multiSessionYmd = useMultiSessionChart
+      ? resolveStock1DMultiSessionYmd(sessionChartPoints)
+      : null;
     const relGrad = baselineRelativeGradientEnabled(
       sessionChartPoints.filter((p) => isFiniteNumber(p.value)),
       open,
     );
-    const single = ensureOverviewSingleSeries(open, relGrad);
-    markers = markersRef.current;
-    if (!markers) return;
 
     // Baseline fills shade the whole band past the base; with a prior-close base the session can sit entirely
     // on one side, which would paint an empty red/green strip — hide the side the line never reaches.
@@ -3399,41 +3752,251 @@ export function PriceChart({
     }
     const hideBottomFill = prevCloseBase != null && sessionMin >= prevCloseBase;
     const hideTopFill = prevCloseBase != null && sessionMax <= prevCloseBase;
-    single.applyOptions({
-      ...overviewBaselineOptions(
+
+    const autoscaleWithPrior = (original: () => AutoscaleInfo | null) => {
+      const info = original();
+      if (prevCloseBase == null || !info?.priceRange) return info;
+      return {
+        ...info,
+        priceRange: {
+          minValue: Math.min(info.priceRange.minValue, prevCloseBase),
+          maxValue: Math.max(info.priceRange.maxValue, prevCloseBase),
+        },
+      };
+    };
+
+    let single: ISeriesApi<"Baseline">;
+    let baselineData: Array<{ time: UTCTimestamp; value: number }> = valuedLineData;
+    const multiPhases = useMultiSessionChart
+      ? splitStock1DMultiSessionPhases(sessionChartPoints)
+      : null;
+
+    if (multiPhases) {
+      if (seriesRef.current && !splitSeriesBundleRef.current) {
+        try {
+          chart.removeSeries(seriesRef.current);
+        } catch {
+          /* ignore */
+        }
+        seriesRef.current = null;
+        markersRef.current = null;
+      }
+
+      const order = multiPhases.series.map((s) => s.phase);
+      const orderKey = order.join("|");
+      let bundle = splitSeriesBundleRef.current;
+      const bundleKey = bundle?.order.join("|") ?? "";
+      if (!bundle || bundleKey !== orderKey) {
+        if (bundle) removeSplitBundle();
+        const byPhase = new Map<Stock1DMultiSessionPhase, ISeriesApi<"Baseline">>();
+        for (const row of multiPhases.series) {
+          const isLatest = row.phase === multiPhases.latest;
+          const phaseSeries = chart.addSeries(
+            BaselineSeries,
+            overviewBaselineOptions(
+              open,
+              isLatest ? "bright" : "dim",
+              isTouchLikeChartDevice(),
+              isLatest ? relGrad : false,
+              kindRef.current === "crypto",
+            ),
+          );
+          byPhase.set(row.phase, phaseSeries);
+        }
+        const tip = byPhase.get(multiPhases.latest)!;
+        bundle = { byPhase, order, latest: multiPhases.latest, tip };
+        splitSeriesBundleRef.current = bundle;
+        seriesRef.current = tip;
+        markersRef.current = createSeriesMarkers(tip, [], {
+          autoScale: true,
+        }) as ISeriesMarkersPluginApi<UTCTimestamp>;
+        multiSessionHighlightPhaseRef.current = "__latest__";
+      } else {
+        bundle.latest = multiPhases.latest;
+        bundle.tip = bundle.byPhase.get(multiPhases.latest) ?? bundle.tip;
+        seriesRef.current = bundle.tip;
+      }
+
+      single = bundle.tip;
+      markers = markersRef.current;
+      if (!markers) return;
+
+      const toLine = (rows: Array<{ time: number; value: number }>) =>
+        rows.map((p) => ({ time: p.time as UTCTimestamp, value: p.value }));
+
+      // Freeze Y-scale from the full session (+ prior close so the open dash stays on-screen).
+      const frozenMin = Math.min(
+        sessionMin,
+        prevCloseBase != null && Number.isFinite(prevCloseBase) ? prevCloseBase : sessionMin,
         open,
-        "bright",
-        isTouchLikeChartDevice(),
+      );
+      const frozenMax = Math.max(
+        sessionMax,
+        prevCloseBase != null && Number.isFinite(prevCloseBase) ? prevCloseBase : sessionMax,
+        open,
+      );
+      const frozenPad = Math.max((frozenMax - frozenMin) * 0.02, 0.01);
+      const frozenAutoscale = (): AutoscaleInfo => ({
+        priceRange: {
+          minValue: frozenMin - frozenPad,
+          maxValue: frozenMax + frozenPad,
+        },
+      });
+
+      multiSessionPaintOptsRef.current = {
+        open,
         relGrad,
-        kindRef.current === "crypto",
-      ),
-      // Live ticks re-apply options mid-hover: keep tip + dashed last-price line colors.
-      crosshairMarkerBorderColor: single.options().crosshairMarkerBorderColor,
-      priceLineColor: (single.options() as { priceLineColor?: string }).priceLineColor,
-      ...(fxRef.current && chartMetricSeriesRef.current === "price" ? { priceFormat: fxPriceFormat(open) } : {}),
-      ...(hideBottomFill ? { bottomFillColor1: "rgba(0,0,0,0)", bottomFillColor2: "rgba(0,0,0,0)" } : {}),
-      ...(hideTopFill ? { topFillColor1: "rgba(0,0,0,0)", topFillColor2: "rgba(0,0,0,0)" } : {}),
-      // Keep the prior-close baseline on screen even when the whole session traded above/below it.
-      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
-        const info = original();
-        if (prevCloseBase == null || !info?.priceRange) return info;
-        return {
-          ...info,
-          priceRange: {
-            minValue: Math.min(info.priceRange.minValue, prevCloseBase),
-            maxValue: Math.max(info.priceRange.maxValue, prevCloseBase),
-          },
+        hideBottomFill,
+        hideTopFill,
+        autoscaleWithPrior: () => frozenAutoscale(),
+      };
+
+      const paintPhaseStyle = (
+        phaseSeries: ISeriesApi<"Baseline">,
+        variant: "bright" | "dim",
+        isTip: boolean,
+      ) => {
+        const opts = multiSessionPaintOptsRef.current!;
+        const prev = phaseSeries.options() as {
+          crosshairMarkerBorderColor?: string;
+          priceLineColor?: string;
         };
-      },
-    });
-    if (
-      useLiveSessionChart &&
-      !stock1DUsesLiveSessionClock(new Date(), { liveSessionMinute: liveSessionMinuteRef.current })
-    ) {
-      single.applyOptions({ lastPriceAnimation: LastPriceAnimationMode.Disabled });
+        phaseSeries.applyOptions({
+          ...overviewBaselineOptions(
+            opts.open,
+            variant,
+            isTouchLikeChartDevice(),
+            variant === "bright" ? opts.relGrad : false,
+            kindRef.current === "crypto",
+          ),
+          // Tip keeps axis badge + last-price dashed line even when another phase is bright.
+          lastValueVisible: isTip && !isTouchLikeChartDevice(),
+          priceLineVisible: isTip && !isTouchLikeChartDevice(),
+          priceLineWidth: 1,
+          priceLineStyle: LineStyle.Dashed,
+          crosshairMarkerBorderColor: prev.crosshairMarkerBorderColor,
+          priceLineColor: prev.priceLineColor,
+          ...(fxRef.current && chartMetricSeriesRef.current === "price"
+            ? { priceFormat: fxPriceFormat(opts.open) }
+            : {}),
+          ...(opts.hideBottomFill
+            ? { bottomFillColor1: "rgba(0,0,0,0)", bottomFillColor2: "rgba(0,0,0,0)" }
+            : {}),
+          ...(opts.hideTopFill
+            ? { topFillColor1: "rgba(0,0,0,0)", topFillColor2: "rgba(0,0,0,0)" }
+            : {}),
+          autoscaleInfoProvider: () => frozenAutoscale(),
+          lastPriceAnimation: LastPriceAnimationMode.Disabled,
+        });
+      };
+
+      /** Hover: dual up/down fills + baseValue — sparkline flips green/red about the open dash. */
+      const paintPhaseColorsOnly = (
+        phaseSeries: ISeriesApi<"Baseline">,
+        variant: "bright" | "dim",
+      ) => {
+        const opts = multiSessionPaintOptsRef.current!;
+        const fills = baselineUpDownFillColors(variant);
+        phaseSeries.applyOptions({
+          baseValue: { type: "price", price: opts.open },
+          ...fills,
+          relativeGradient: variant === "bright" && opts.relGrad,
+          ...(opts.hideBottomFill
+            ? { bottomFillColor1: "rgba(0,0,0,0)", bottomFillColor2: "rgba(0,0,0,0)" }
+            : {}),
+          ...(opts.hideTopFill
+            ? { topFillColor1: "rgba(0,0,0,0)", topFillColor2: "rgba(0,0,0,0)" }
+            : {}),
+        });
+      };
+
+      const focusFromKey = (key: string | null): Stock1DMultiSessionPhase => {
+        if (key && key !== "__latest__" && bundle!.byPhase.has(key as Stock1DMultiSessionPhase)) {
+          return key as Stock1DMultiSessionPhase;
+        }
+        return bundle!.latest;
+      };
+
+      const applyPhaseHighlight = (phase: StockChartPoint["sessionPhase"] | null) => {
+        const b = splitSeriesBundleRef.current;
+        if (!b) return;
+        const key = phase ?? "__latest__";
+        if (multiSessionHighlightPhaseRef.current === key) return;
+        // Same visual focus (e.g. idle `__latest__` ↔ hovering tip phase) — skip paint.
+        const focus = focusFromKey(key);
+        const prevFocus = focusFromKey(multiSessionHighlightPhaseRef.current);
+        multiSessionHighlightPhaseRef.current = key;
+        if (focus === prevFocus) return;
+        // Prior-close dash stays fixed; only bright/dim the focused session.
+        for (const [p, phaseSeries] of b.byPhase) {
+          paintPhaseColorsOnly(phaseSeries, p === focus ? "bright" : "dim");
+        }
+      };
+
+      // Stable setData per phase — hover only flips bright/dim colors.
+      for (const row of multiPhases.series) {
+        const phaseSeries = bundle.byPhase.get(row.phase);
+        if (!phaseSeries) continue;
+        phaseSeries.setData(toLine(row.points));
+      }
+
+      const idleFocus = focusFromKey(multiSessionHighlightPhaseRef.current);
+      for (const [p, phaseSeries] of bundle.byPhase) {
+        paintPhaseStyle(phaseSeries, p === idleFocus ? "bright" : "dim", p === bundle.latest);
+      }
+      applyMultiSessionHighlightRef.current = applyPhaseHighlight;
+    } else {
+      removeSplitBundle();
+      single = ensureOverviewSingleSeries(open, relGrad);
+      markers = markersRef.current;
+      if (!markers) return;
+
+      single.applyOptions({
+        ...overviewBaselineOptions(
+          open,
+          "bright",
+          isTouchLikeChartDevice(),
+          relGrad,
+          kindRef.current === "crypto",
+        ),
+        // Live ticks re-apply options mid-hover: keep tip + dashed last-price line colors.
+        crosshairMarkerBorderColor: single.options().crosshairMarkerBorderColor,
+        priceLineColor: (single.options() as { priceLineColor?: string }).priceLineColor,
+        ...(fxRef.current && chartMetricSeriesRef.current === "price"
+          ? { priceFormat: fxPriceFormat(open) }
+          : {}),
+        ...(hideBottomFill
+          ? { bottomFillColor1: "rgba(0,0,0,0)", bottomFillColor2: "rgba(0,0,0,0)" }
+          : {}),
+        ...(hideTopFill ? { topFillColor1: "rgba(0,0,0,0)", topFillColor2: "rgba(0,0,0,0)" } : {}),
+        // Keep the prior-close baseline on screen even when the whole session traded above/below it.
+        autoscaleInfoProvider: autoscaleWithPrior,
+      });
+      if (
+        (useLiveSessionChart || useMultiSessionChart) &&
+        !stock1DUsesLiveSessionClock(new Date(), { liveSessionMinute: liveSessionMinuteRef.current })
+      ) {
+        single.applyOptions({ lastPriceAnimation: LastPriceAnimationMode.Disabled });
+      }
     }
 
-    if (useLiveSessionChart && liveSessionYmd) {
+    if (useMultiSessionChart && multiSessionYmd) {
+      let span = liveSessionSpanSeriesRef.current;
+      if (!span) {
+        span = chart.addSeries(LineSeries, {
+          visible: true,
+          color: "rgba(0,0,0,0)",
+          lineWidth: 1,
+          lineVisible: false,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          autoscaleInfoProvider: () => null,
+        });
+        liveSessionSpanSeriesRef.current = span;
+      }
+      span.setData(multiSessionSpanWhitespaceData(multiSessionYmd, STOCK_1D_LIVE_SESSION_TZ));
+    } else if (useLiveSessionChart && liveSessionYmd) {
       let span = liveSessionSpanSeriesRef.current;
       if (!span) {
         span = chart.addSeries(LineSeries, {
@@ -3453,15 +4016,17 @@ export function PriceChart({
       liveSessionSpanSeriesRef.current?.setData([]);
     }
 
-    const baselineData =
+    baselineData =
       useLiveSessionChart && liveSessionYmd && !liveSessionMinuteRef.current
         ? padStock1DLiveSessionBaselineData(valuedLineData, liveSessionYmd, open, timeZone)
-        : data;
+        : valuedLineData;
+    const seriesData =
+      useLiveSessionChart && liveSessionMinuteRef.current ? data : baselineData;
 
     chart.timeScale().applyOptions({
       shiftVisibleRangeOnNewBar: false,
       allowShiftVisibleRangeOnWhitespaceReplacement: false,
-      ...(useLiveSessionChart && liveSessionYmd
+      ...((useLiveSessionChart && liveSessionYmd) || (useMultiSessionChart && multiSessionYmd)
         ? {
             fixLeftEdge: true,
             fixRightEdge: false,
@@ -3471,13 +4036,16 @@ export function PriceChart({
         : mobileTimeScaleOptions(containerWidthRef.current)),
     });
 
-    single.setData(baselineData);
-
+    if (!multiPhases) {
+      single.setData(seriesData);
+    }
     // Range/session open — dashed horizontal across the plot (all asset overview charts).
+    // Multi-session: prefer focused-session open (idle = latest / AH) from paint opts.
+    const baselineOpen = multiSessionPaintOptsRef.current?.open ?? open;
     let bl = baselinePriceLineRef.current;
     if (!bl) {
       bl = single.createPriceLine({
-        price: open,
+        price: baselineOpen,
         color: BASELINE_LINE,
         lineWidth: 1,
         lineStyle: LineStyle.LargeDashed,
@@ -3486,12 +4054,12 @@ export function PriceChart({
       });
       baselinePriceLineRef.current = bl;
     } else {
-      bl.applyOptions({ price: open });
+      bl.applyOptions({ price: baselineOpen });
     }
-    dashedPriceLineFor(single).setLine(open, BASELINE_LINE, BASELINE_DASH_PX);
+    dashedPriceLineFor(single).setLine(baselineOpen, BASELINE_LINE, BASELINE_DASH_PX);
 
-    if (useLiveSessionChart) {
-      sessionOpenPriceRef.current = open;
+    if (useLiveSessionChart || useMultiSessionChart) {
+      sessionOpenPriceRef.current = baselineOpen;
       applyLiveSessionSeriesBadgeOptions(single, hideMobileYAxisLabelsRef.current);
       const tip = valuedLineData.at(-1)?.value;
       if (tip != null && Number.isFinite(tip)) syncLiveSessionTipChrome(single, tip);
@@ -3500,7 +4068,22 @@ export function PriceChart({
       single.applyOptions({ priceLineVisible: false });
     }
 
-    if (useLiveSessionChart && liveSessionYmd) {
+    if (useMultiSessionChart && multiSessionYmd) {
+      liveSessionChartMetaRef.current = {
+        ymd: multiSessionYmd,
+        dataLen: baselineData.length,
+        timeZone: STOCK_1D_LIVE_SESSION_TZ,
+      };
+      const pinMultiScale = () => {
+        applyStock1DMultiSessionTimeScale(chart, multiSessionYmd, STOCK_1D_LIVE_SESSION_TZ, () =>
+          syncLiveSessionAxisLabelsRef.current?.(),
+        );
+      };
+      requestAnimationFrame(() => {
+        pinMultiScale();
+        requestAnimationFrame(pinMultiScale);
+      });
+    } else if (useLiveSessionChart && liveSessionYmd) {
       liveSessionChartMetaRef.current = {
         ymd: liveSessionYmd,
         dataLen: baselineData.length,
@@ -3525,7 +4108,6 @@ export function PriceChart({
       const plotW = containerRef.current?.clientWidth ?? chart.paneSize(0).width;
       fitChartTimeScaleRef.current(chart, plotW, data.length);
     }
-
     // No end-of-line “live” dot — hover crosshair marker is enough.
     overviewInBarMarkersRef.current = null;
     markers.setMarkers([]);
@@ -3545,7 +4127,7 @@ export function PriceChart({
       removeYAxisTickLabels(single, yAxisTickLinesRef);
     }
     resyncYAxisAfterAutoscaleRef.current();
-    if (!useLiveSessionChart) {
+    if (!useLiveSessionChart && !useMultiSessionChart) {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           if (!holdingsStyle && !loadingRef.current && chartRef.current && hoverTimeRef.current == null) {
@@ -3631,6 +4213,7 @@ export function PriceChart({
     }
 
     const openPoint = chartPoints.find((p) => isFiniteNumber(p.value));
+    // 1D (incl. multi-session): % vs prior close — same as dashed open / header “At close”.
     const open =
       range === "1D" && isFiniteNumber(previousCloseBaseline) && previousCloseBaseline > 0
         ? previousCloseBaseline
@@ -3710,6 +4293,8 @@ export function PriceChart({
 
   const activeBottomAxisAnchor = useMemo((): PeriodAxisLabelAnchor => {
     if (!activeBottomAxisLabel) return "center";
+    // Multi-session hover (date + session): always center under the crosshair.
+    if (activeBottomAxisLabel.sublabel) return "center";
     const isLeftmostTick =
       leftmostPeriodAxisLeftPx != null &&
       activeBottomAxisLabel.leftPx <= leftmostPeriodAxisLeftPx + 4;
@@ -3717,6 +4302,21 @@ export function PriceChart({
       isLeftmost: isLeftmostTick || activeBottomAxisLabel.leftPx <= 24,
     });
   }, [activeBottomAxisLabel, leftmostPeriodAxisLeftPx]);
+
+  const activeSessionPhase = activeBottomAxisLabel?.sessionPhase ?? null;
+  const activeSessionDotClass = stock1DSessionPhaseHoverDotClass(activeSessionPhase);
+  // Inline color so the pre/AH/open status dot never depends on Tailwind JIT / theme vars.
+  const activeSessionDotColor =
+    stock1DSessionPhaseHoverDotColor(activeSessionPhase) ??
+    (activeBottomAxisLabel?.sublabel === "Pre-market"
+      ? "#EA580C"
+      : activeBottomAxisLabel?.sublabel === "After-hours"
+        ? "#2563EB"
+        : activeBottomAxisLabel?.sublabel === "Market open"
+          ? "#16A34A"
+          : activeBottomAxisLabel?.sublabel === "Overnight"
+            ? "#71717A"
+            : null);
 
   return (
     <div
@@ -3734,7 +4334,7 @@ export function PriceChart({
               hoverTimeRef.current = null;
               clearOverviewHover();
               if (!useMobileOverviewCrosshair) {
-                if (stock1DLiveSessionRef.current) {
+                if (stock1DLiveSessionRef.current || stock1DMultiSessionRef.current) {
                   pinLiveSessionTimeScaleAndSyncAxisRef.current?.();
                 } else {
                   const c = chartRef.current;
@@ -3817,11 +4417,17 @@ export function PriceChart({
         </>
       ) : null}
       {!holdingsStyle && !showSkeleton && !loading && ready && (!screenshotPreviewMode || screenshotShowRangeBadges)
-        ? [rangeOpenBadge, rangeHighBadge]
+        ? [rangeOpenBadge, rangeHighBadge, rangePriorCloseBadge]
             .filter((b): b is RangeChartPriceBadge => b != null)
             .map((badge) => (
               <div
-                key={badge.anchor === "start" ? "open" : "high"}
+                key={
+                  badge.anchor === "start"
+                    ? "open"
+                    : badge.anchor === "baseline"
+                      ? "prior-close"
+                      : "high"
+                }
                 className={`pointer-events-none absolute max-w-[min(100%,120px)] -translate-y-full pb-1 ${
                   screenshotPreviewMode ? "z-50" : "z-20"
                 } ${badge.anchor === "center" ? "-translate-x-1/2" : ""}`}
@@ -3928,7 +4534,7 @@ export function PriceChart({
           ) : activeBottomAxisLabel ? (
             <span
               className={cn(
-                "absolute top-1/2 inline-block -translate-y-1/2 whitespace-nowrap font-['Inter'] text-[11px] font-medium tabular-nums leading-none text-fg sm:text-[12px]",
+                "absolute top-1/2 inline-flex -translate-y-1/2 flex-col items-center gap-0.5 whitespace-nowrap text-center font-['Inter'] tabular-nums leading-none",
                 periodAxisLabelMaxWidthClass(activeBottomAxisAnchor),
                 periodAxisLabelTransformClass(activeBottomAxisAnchor),
               )}
@@ -3938,7 +4544,26 @@ export function PriceChart({
                 screenshotPreviewMode ? containerWidth : 0,
               )}
             >
-              {activeBottomAxisLabel.label}
+              <span className="text-[11px] font-medium text-fg sm:text-[12px]">
+                {activeBottomAxisLabel.label}
+              </span>
+              {activeBottomAxisLabel.sublabel ? (
+                <span className="inline-flex items-center justify-center gap-1.5 text-[10px] font-normal text-fg-muted sm:text-[11px]">
+                  {activeSessionDotColor ? (
+                    <span
+                      className="inline-block size-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: activeSessionDotColor }}
+                      aria-hidden
+                    />
+                  ) : activeSessionDotClass ? (
+                    <span
+                      className={cn("inline-block size-2.5 shrink-0 rounded-full", activeSessionDotClass)}
+                      aria-hidden
+                    />
+                  ) : null}
+                  {activeBottomAxisLabel.sublabel}
+                </span>
+              ) : null}
             </span>
           ) : (
             <>

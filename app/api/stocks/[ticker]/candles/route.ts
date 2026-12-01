@@ -9,10 +9,12 @@ import {
 import { isStockChartRange } from "@/lib/market/stock-chart-api";
 import { loadStockCandles } from "@/lib/market/stock-candles";
 import type { StockChartRange } from "@/lib/market/stock-chart-types";
+import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 
 type Ctx = { params: Promise<{ ticker: string }> };
 
-const TICKER_RE = /^[A-Z0-9][A-Z0-9.\-]{0,19}$/;
+/** Route tickers may include feel-test suffixes (`TSLA_YAHOO`); validate the underlying symbol. */
+const UNDERLYING_TICKER_RE = /^[A-Z0-9][A-Z0-9.\-]{0,19}$/;
 
 /** GET `?range=` — OHLC candles for the stock overview chart's candle mode. */
 export async function GET(request: Request, { params }: Ctx) {
@@ -22,7 +24,7 @@ export async function GET(request: Request, { params }: Ctx) {
   }
 
   const ticker = decodeURIComponent((await params).ticker).trim().toUpperCase();
-  if (!TICKER_RE.test(ticker)) {
+  if (!UNDERLYING_TICKER_RE.test(resolveStockDataTicker(ticker))) {
     return NextResponse.json({ error: "Invalid ticker" }, { status: 400 });
   }
 

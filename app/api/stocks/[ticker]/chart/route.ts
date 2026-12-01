@@ -13,8 +13,14 @@ import {
   isStock1DLiveSessionMinuteChart,
   pricePointsToReturnIndexPoints,
 } from "@/lib/market/stock-chart-data";
-import { usesStock1DLiveWsMinutePipeline, usesStock1DLiveWsPostMarketChart } from "@/lib/market/stock-1d-live-minute-chart-tickers";
-import { isStockChartRange, sliceStockChartPointsForRange } from "@/lib/market/stock-chart-api";import { isStockChartSeries, type StockChartRange, type StockChartSeries } from "@/lib/market/stock-chart-types";
+import {
+  isStock1DLiveMinuteChartTicker,
+  usesStock1DLiveWsMinutePipeline,
+  usesStock1DLiveWsPostMarketChart,
+} from "@/lib/market/stock-1d-live-minute-chart-tickers";
+import { usesStock1DMultiSessionChart } from "@/lib/market/stock-1d-multi-session";
+import { isStockChartRange, sliceStockChartPointsForRange } from "@/lib/market/stock-chart-api";
+import { isStockChartSeries, type StockChartRange, type StockChartSeries } from "@/lib/market/stock-chart-types";
 import { isSingleAssetMode, isSupportedAsset } from "@/lib/features/single-asset";
 import { getNvdaChartPoints } from "@/lib/fixtures/nvda";
 import { getCurrencyChartPoints } from "@/lib/market/currency-page-initial-data";
@@ -82,22 +88,39 @@ export async function GET(request: Request, { params }: Ctx) {
   const points = sliceStockChartPointsForRange(rawPoints, range);
   const now = new Date();
   // Live minute / spot only applies to the price series — market cap & return use last session.
+  const multiSession1D =
+    series === "price" && range === "1D" && !cadenceDaily && usesStock1DMultiSessionChart(routeTicker);
+  // Live-minute allowlist outside RTH uses the same Yahoo/EODHD multi-session loader (mobile parity).
+  const liveMinuteOutsideRth =
+    series === "price" &&
+    range === "1D" &&
+    !cadenceDaily &&
+    !multiSession1D &&
+    isStock1DLiveMinuteChartTicker(routeTicker) &&
+    !usesStock1DLiveWsMinutePipeline(routeTicker, now);
+  // Multi-session tip charts own the 1D axis (12a–8p) — not the RTH live-minute pin.
   const liveSessionMinute =
     series === "price" &&
     range === "1D" &&
     !cadenceDaily &&
+    !multiSession1D &&
+    !liveMinuteOutsideRth &&
     isStock1DLiveSessionMinuteChart(routeTicker, now);
   const livePostMarketChart =
-    series === "price" && usesStock1DLiveWsPostMarketChart(routeTicker, now);
+    series === "price" && !multiSession1D && usesStock1DLiveWsPostMarketChart(routeTicker, now);
   const priorSession1D =
     range === "1D" &&
     !cadenceDaily &&
     (series !== "price" ||
-      (!usesStock1DLiveWsMinutePipeline(routeTicker, now) && !livePostMarketChart));
+      (!multiSession1D &&
+        !liveMinuteOutsideRth &&
+        !usesStock1DLiveWsMinutePipeline(routeTicker, now) &&
+        !livePostMarketChart));
   let cacheControl =
     series === "price" &&
-    (usesStock1DLiveWsMinutePipeline(routeTicker, now) || livePostMarketChart) &&
-    liveSessionMinute
+    (multiSession1D ||
+      liveMinuteOutsideRth ||
+      ((usesStock1DLiveWsMinutePipeline(routeTicker, now) || livePostMarketChart) && liveSessionMinute))
       ? CACHE_CONTROL_PRIVATE_NO_STORE
       : priorSession1D
         ? CACHE_CONTROL_PRIVATE_SUPERINVESTOR_HOLDING_CHART
@@ -124,12 +147,14 @@ export async function GET(request: Request, { params }: Ctx) {
       typeof t === "number" && Number.isFinite(t) ? new Date(t * 1000).toISOString() : null;
     const branch = usesStock1DLiveWsMinutePipeline(routeTicker, now)
       ? "ws-regular-uncached"
-      : livePostMarketChart
+      : multiSession1D || liveMinuteOutsideRth || livePostMarketChart
         ? "ws-postmarket-uncached"
         : "prior-session-cache";
     debug = {
       session: closedOrPreMarket ? "closed-or-pre" : "live",
       branch,
+      multiSession1D,
+      liveMinuteOutsideRth,
       sessionYmd: first?.sessionDate ?? null,
       firstPointTime: iso(first?.time),
       lastPointTime: iso(last?.time),

@@ -91,27 +91,29 @@ export function holdingsQuarterBandFill(
 }
 
 
-/** Baseline series green/red area fills — uses theme `--fs-up` / `--fs-down`. */
-export function baselineUpDownFillColors(variant: "bright" | "dim" = "bright"): {
+type BaselineFillColors = {
   topFillColor1: string;
   topFillColor2: string;
   topLineColor: string;
   bottomFillColor1: string;
   bottomFillColor2: string;
   bottomLineColor: string;
-} {
+};
+
+/** Baseline series green/red area fills — uses theme `--fs-up` / `--fs-down`. */
+export function baselineUpDownFillColors(variant: "bright" | "dim" = "bright"): BaselineFillColors {
   const up = resolveFsColor("--fs-up");
   const down = resolveFsColor("--fs-down");
   const upHex = up.match(/^#[0-9a-f]{6}$/i)?.[0] ?? "#16a34a";
   const downHex = down.match(/^#[0-9a-f]{6}$/i)?.[0] ?? "#dc2626";
   if (variant === "dim") {
     return {
-      topFillColor1: hexToRgba(upHex, 0.08),
+      topFillColor1: hexToRgba(upHex, 0.07),
       topFillColor2: hexToRgba(upHex, 0.02),
-      topLineColor: hexToRgba(upHex, 0.38),
+      topLineColor: hexToRgba(upHex, 0.33),
       bottomFillColor1: hexToRgba(downHex, 0.02),
-      bottomFillColor2: hexToRgba(downHex, 0.08),
-      bottomLineColor: hexToRgba(downHex, 0.38),
+      bottomFillColor2: hexToRgba(downHex, 0.07),
+      bottomLineColor: hexToRgba(downHex, 0.33),
     };
   }
   return {
@@ -121,5 +123,35 @@ export function baselineUpDownFillColors(variant: "bright" | "dim" = "bright"): 
     bottomFillColor1: hexToRgba(downHex, 0.03),
     bottomFillColor2: hexToRgba(downHex, rawPanelLooksDark() ? 0.22 : 0.18),
     bottomLineColor: down,
+  };
+}
+
+/**
+ * Robinhood-style 1D: whole line one color from tip vs range open (prior close).
+ * Above open → green; below → red — both Baseline “top” and “bottom” share that hue.
+ */
+export function baselineSessionDayFillColors(
+  aboveOpen: boolean,
+  variant: "bright" | "dim" = "bright",
+): BaselineFillColors {
+  const raw = resolveFsColor(aboveOpen ? "--fs-up" : "--fs-down");
+  const hex = raw.match(/^#[0-9a-f]{6}$/i)?.[0] ?? (aboveOpen ? "#16a34a" : "#dc2626");
+  if (variant === "dim") {
+    return {
+      topFillColor1: hexToRgba(hex, 0.07),
+      topFillColor2: hexToRgba(hex, 0.02),
+      topLineColor: hexToRgba(hex, 0.33),
+      bottomFillColor1: hexToRgba(hex, 0.02),
+      bottomFillColor2: hexToRgba(hex, 0.07),
+      bottomLineColor: hexToRgba(hex, 0.33),
+    };
+  }
+  return {
+    topFillColor1: hexToRgba(hex, rawPanelLooksDark() ? 0.22 : 0.2),
+    topFillColor2: hexToRgba(hex, 0.03),
+    topLineColor: raw,
+    bottomFillColor1: hexToRgba(hex, 0.03),
+    bottomFillColor2: hexToRgba(hex, rawPanelLooksDark() ? 0.22 : 0.18),
+    bottomLineColor: raw,
   };
 }

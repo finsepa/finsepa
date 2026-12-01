@@ -15,6 +15,9 @@ export function isStockChartSeries(v: string | null | undefined): v is StockChar
   return v === "price" || v === "marketCap" || v === "return";
 }
 
+/** 1D multi-session chart segments (overnight = prior AH). */
+export type Stock1DSessionPhase = "overnight" | "pre" | "regular" | "post";
+
 export type StockChartPoint = {
   /** UNIX seconds (UTC). Compatible with lightweight-charts UTCTimestamp. */
   time: number;
@@ -27,6 +30,11 @@ export type StockChartPoint = {
   sessionDate?: string;
   /** When API provides an IANA zone, used for price timestamp display. */
   timeZone?: string;
+  /**
+   * Tip-allowlist 1D multi-session charts (JPM/TSLA) on a fixed 12 AM–8 PM ET axis:
+   * overnight (12a–4a) / pre / regular / post.
+   */
+  sessionPhase?: Stock1DSessionPhase;
 };
 
 export type StockChartResponse = {

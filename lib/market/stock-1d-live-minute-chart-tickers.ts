@@ -1,3 +1,4 @@
+import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import {
   getUsEquityMarketSession,
   usEquityTodayRegularSessionComplete,
@@ -83,7 +84,8 @@ export function stock1DLiveMinuteChartTickers(): readonly string[] {
 }
 
 export function isStock1DLiveMinuteChartTicker(ticker: string): boolean {
-  const sym = ticker.trim().toUpperCase();
+  // Feel-test aliases (`TSLA_WEBSOCKET`) resolve to the underlying allowlist symbol.
+  const sym = resolveStockDataTicker(ticker);
   if (!sym) return false;
   return stock1DLiveMinuteChartTickers().includes(sym);
 }

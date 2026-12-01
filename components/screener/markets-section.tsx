@@ -97,9 +97,24 @@ import {
 import { CryptoFearGreedModal } from "@/components/screener/crypto-fear-greed-modal";
 import { useCryptoLiveQuotes } from "@/lib/market/use-crypto-live-quotes";
 import { overlayCryptoTop10Rows } from "@/lib/screener/crypto-live-overlay";
+import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
+import { overlayEquityScreenerRows } from "@/lib/screener/equity-live-overlay";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import type { CryptoFearGreedIndex } from "@/lib/market/alternative-fear-greed";
 import type { ScreenerIndustryRow } from "@/lib/screener/screener-industries-types";
 import type { ScreenerSectorRow } from "@/lib/screener/screener-sectors-types";
+
+/** Pre / RTH / AH — poll shared Yahoo tip batch; overnight/weekend keep snapshot closes. */
+function useEquityScreenerLiveEnabled(): boolean {
+  const [live, setLive] = useState(() => getUsEquityMarketSession(new Date()) !== "closed");
+  useEffect(() => {
+    const tick = () => setLive(getUsEquityMarketSession(new Date()) !== "closed");
+    tick();
+    const id = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  return live;
+}
 
 /** Rows per list on the Stocks → Gainers & Losers sub-tab. */
 const GAINERS_LOSERS_TOP_N = 10;
@@ -166,6 +181,24 @@ function StocksTabBody({
   const totalPages = Math.max(1, Math.ceil(companiesTotal / companiesPageSize));
   const safeCompaniesPage = Math.min(totalPages, Math.max(1, companiesPage));
 
+  const equityLiveEnabled = useEquityScreenerLiveEnabled();
+  const equityLiveSymbols = useMemo(
+    () => companiesRows.map((r) => r.ticker).filter(Boolean),
+    [companiesRows],
+  );
+  const equityLiveQuotes = useEquityLiveQuotes(equityLiveEnabled, equityLiveSymbols);
+  const liveCompaniesRows = useMemo(
+    () => overlayEquityScreenerRows(companiesRows, equityLiveEnabled ? equityLiveQuotes : null),
+    [companiesRows, equityLiveEnabled, equityLiveQuotes],
+  );
+  const liveGainersLosers = useMemo(() => {
+    if (!gainersLosers || !equityLiveEnabled) return gainersLosers;
+    return {
+      gainers: overlayEquityScreenerRows(gainersLosers.gainers, equityLiveQuotes),
+      losers: overlayEquityScreenerRows(gainersLosers.losers, equityLiveQuotes),
+    };
+  }, [gainersLosers, equityLiveEnabled, equityLiveQuotes]);
+
   const isSectorsDrill = stocksSubTab === "Sectors" && companiesSectorFilter != null;
   const isIndustriesDrill = stocksSubTab === "Industries" && companiesIndustryFilter != null;
   const isDrill = isSectorsDrill || isIndustriesDrill;
@@ -196,14 +229,14 @@ function StocksTabBody({
           </div>
         ) : null}
 
-        {companiesRows.length > 0 ? (
+        {liveCompaniesRows.length > 0 ? (
           <ScreenerTable
-            rows={companiesRows}
+            rows={liveCompaniesRows}
             rankOffset={(safeCompaniesPage - 1) * companiesPageSize}
           />
         ) : null}
 
-        {companiesLoading && companiesRows.length > 0 ? (
+        {companiesLoading && liveCompaniesRows.length > 0 ? (
           <p className="mt-3 text-sm font-medium text-fg-muted">Loading companies…</p>
         ) : null}
 
@@ -270,15 +303,15 @@ function StocksTabBody({
           </div>
         ) : null}
 
-        {companiesRows.length > 0 ? (
+        {liveCompaniesRows.length > 0 ? (
           <ScreenerTable
-            rows={companiesRows}
+            rows={liveCompaniesRows}
             rankOffset={(safeCompaniesPage - 1) * companiesPageSize}
             {...mobileTableChrome}
           />
         ) : null}
 
-        {companiesLoading && companiesRows.length > 0 ? (
+        {companiesLoading && liveCompaniesRows.length > 0 ? (
           <p className="px-4 py-3 text-sm font-medium text-fg-muted md:px-0">Loading companies…</p>
         ) : null}
       </>
@@ -292,15 +325,15 @@ function StocksTabBody({
         aria-label="Companies list pages"
       />
     );
-  } else if (gainersLosersLoading && !gainersLosers) {
+  } else if (gainersLosersLoading && !liveGainersLosers) {
     panel = <StocksGainersLosersSkeleton rows={GAINERS_LOSERS_TOP_N} {...mobileTableChrome} />;
-  } else if (gainersLosers) {
+  } else if (liveGainersLosers) {
     // Mobile: two separate table cards + titles (desktop keeps shared spacing; card is `md:contents`).
     const gainerTable = (
-      <ScreenerTable rows={gainersLosers.gainers} {...mobileTableChrome} />
+      <ScreenerTable rows={liveGainersLosers.gainers} {...mobileTableChrome} />
     );
     const loserTable = (
-      <ScreenerTable rows={gainersLosers.losers} {...mobileTableChrome} />
+      <ScreenerTable rows={liveGainersLosers.losers} {...mobileTableChrome} />
     );
     panel = (
       <div className="flex flex-col">

@@ -33,7 +33,17 @@ import {
   sessionMinuteBarsTrailingGapSec,
 } from "@/lib/market/stock-ws-priority-universe";
 import { isStock1DLiveMinuteChartTicker, usesStock1DLiveWsMinutePipeline, usesStock1DLiveWsPostMarketChart } from "@/lib/market/stock-1d-live-minute-chart-tickers";
+import { usesStock1DMultiSessionChart } from "@/lib/market/stock-1d-multi-session";
+import {
+  loadStock1DMultiSessionChartPoints,
+  loadStock1DMultiSessionChartPointsForLiveMinuteAllowlist,
+} from "@/lib/market/yahoo-1d-multi-session";
+import { getLiveEquityTip } from "@/lib/market/live-equity-tip-provider";
+import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
+import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
+import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import { loadStock1DLiveWsMinuteChartPoints } from "@/lib/market/stock-1d-ws-minute-chart";
+
 import {
   getUsEquityMarketSession,
   lastCompletedUsRegularSessionYmd,
@@ -864,6 +874,8 @@ export function isStock1DLiveSessionMinuteChart(
   ticker: string,
   now: Date = new Date(),
 ): boolean {
+  // JPM/TSLA own a Robinhood-style 12a–8p multi-session 1D — not the 9:30–16:00 WS pin.
+  if (usesStock1DMultiSessionChart(ticker)) return false;
   return usesStock1DLiveWsMinutePipeline(ticker, now) || usesStock1DLiveWsPostMarketChart(ticker, now);
 }
 
@@ -947,35 +959,51 @@ async function loadTodayIndexIntraday1DChartPoints(ticker: string, nowSec: numbe
  * today's EODHD intraday. All other tickers: last completed session via EODHD intraday (chart only).
  */
 async function load1DChartPoints(ticker: string, now: Date, nowSec: number): Promise<StockChartPoint[]> {
-  if (isUsIntradayIndexSymbol(ticker) && getUsEquityMarketSession(now) === "regular") {
-    const today = await loadTodayIndexIntraday1DChartPoints(ticker, nowSec);
+  // Feel-test aliases keep `ticker` for approach gates; market APIs use the underlying symbol.
+  const dataTicker = resolveStockDataTicker(ticker);
+  // Yahoo multi-session 1D (stocks / ETFs / allowlisted indices) before EODHD index path.
+  if (usesStock1DMultiSessionChart(ticker) || usesStock1DMultiSessionChart(dataTicker)) {
+    const multi = await loadStock1DMultiSessionChartPoints(
+      usesStock1DMultiSessionChart(ticker) ? ticker : dataTicker,
+      now,
+    );
+    if (multi.length >= 2) return multi;
+  }
+
+  if (isUsIntradayIndexSymbol(dataTicker) && getUsEquityMarketSession(now) === "regular") {
+    const today = await loadTodayIndexIntraday1DChartPoints(dataTicker, nowSec);
     if (today.length >= 2) return today;
   }
   if (!isStock1DLiveMinuteChartTicker(ticker)) {
-    return loadLatestTradingDay1DChartPoints(ticker, now);
+    return loadLatestTradingDay1DChartPoints(dataTicker, now);
   }
 
   const session = getUsEquityMarketSession(now);
   const postMarketChart = usesStock1DLiveWsPostMarketChart(ticker, now);
 
-  if (session === "regular" || postMarketChart) {
-    const points = await loadStock1DLiveWsMinuteChartPoints(ticker, now);
+  // Live-minute allowlist outside RTH: Yahoo/EODHD pre+AH (mobile parity with web multi-session).
+  // Do not fall through to prior regular session — that paints yesterday’s 9:30–4p as “1D”.
+  if (session !== "regular") {
+    const multi = await loadStock1DMultiSessionChartPointsForLiveMinuteAllowlist(dataTicker, now);
+    if (multi.length >= 2) return multi;
     if (postMarketChart) {
-      logClosed1DChartDebug({
-        ticker,
-        now,
-        sessionYmd: usSessionYmdFromUnixSeconds(nowSec),
-        source: "ws-regular-frozen",
-        interval: "1m",
-        points,
-      });
+      const points = await loadStock1DLiveWsMinuteChartPoints(dataTicker, now);
+      if (points.length >= 2) {
+        logClosed1DChartDebug({
+          ticker: dataTicker,
+          now,
+          sessionYmd: usSessionYmdFromUnixSeconds(nowSec),
+          source: "ws-regular-frozen",
+          interval: "1m",
+          points,
+        });
+        return points;
+      }
     }
-    return points;
+    return loadLatestTradingDay1DChartPoints(dataTicker, now, true);
   }
 
-  // Closed and pre-market (allowlist): show the last completed regular session at native 1m,
-  // pinned to the actual latest session — identical to non-allowlist tickers.
-  return loadLatestTradingDay1DChartPoints(ticker, now, true);
+  return loadStock1DLiveWsMinuteChartPoints(dataTicker, now);
 }
 
 /**
@@ -1472,32 +1500,46 @@ export async function getStockChartPointsForApi(
   series: StockChartSeries,
 ): Promise<StockChartPoint[]> {
   const now = new Date();
+  const dataTicker = resolveStockDataTicker(ticker);
   if (range === "1D") {
     const completedSessionYmd = lastCompletedUsRegularSessionYmd(now);
     // Market cap / return never use the live WS pipeline — same prior-session path as MSFT.
     if (series !== "price") {
-      logApi1DBranchDebug(ticker, now, "prior-session-cache");
-      return getStockChartPoints1DPriorSession(ticker, series, completedSessionYmd);
+      logApi1DBranchDebug(dataTicker, now, "prior-session-cache");
+      return getStockChartPoints1DPriorSession(dataTicker, series, completedSessionYmd);
+    }
+    // Feel-test multi-session 1D (Yahoo / Massive / WebSocket+REST): Robinhood-style 12a–8p.
+    if (usesStock1DMultiSessionChart(ticker) && series === "price") {
+      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
+      return loadStockChartPointsUncached(ticker, "1D", series);
+    }
+    // Live-minute allowlist outside RTH — uncached pre/AH (do not hit prior-session CDN cache).
+    if (
+      series === "price" &&
+      isStock1DLiveMinuteChartTicker(ticker) &&
+      getUsEquityMarketSession(now) !== "regular"
+    ) {
+      logApi1DBranchDebug(dataTicker, now, "ws-postmarket-uncached");
+      return loadStockChartPointsUncached(ticker, "1D", series);
     }
     if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
-      requestStockMinuteBarWatch(ticker);
-      logApi1DBranchDebug(ticker, now, "ws-regular-uncached");
+      requestStockMinuteBarWatch(dataTicker);
+      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
       return loadStockChartPointsUncached(ticker, "1D", series);
     }
-    if (isUsIntradayIndexSymbol(ticker) && getUsEquityMarketSession(now) === "regular") {
-      return getStockChartPoints(ticker, "1D", series);
+    if (isUsIntradayIndexSymbol(dataTicker) && getUsEquityMarketSession(now) === "regular") {
+      return getStockChartPoints(dataTicker, "1D", series);
     }
     if (usesStock1DLiveWsPostMarketChart(ticker, now)) {
-      logApi1DBranchDebug(ticker, now, "ws-postmarket-uncached");
+      logApi1DBranchDebug(dataTicker, now, "ws-postmarket-uncached");
       return loadStockChartPointsUncached(ticker, "1D", series);
     }
-    // Non-live 1D (closed / pre-market): allowlist and non-allowlist share the immutable
-    // prior-session cache so all four reference tickers select the same last completed session.
-    logApi1DBranchDebug(ticker, now, "prior-session-cache");
-    const priorSession = await getStockChartPoints1DPriorSession(ticker, series, completedSessionYmd);
-    return snapStock1DToOfficialClose(ticker, priorSession, now);
+    // Non-live 1D (closed / pre-market): non-allowlist share the immutable prior-session cache.
+    logApi1DBranchDebug(dataTicker, now, "prior-session-cache");
+    const priorSession = await getStockChartPoints1DPriorSession(dataTicker, series, completedSessionYmd);
+    return snapStock1DToOfficialClose(dataTicker, priorSession, now);
   }
-  return getStockChartPoints(ticker, range, series);
+  return getStockChartPoints(dataTicker, range, series);
 }
 
 /** AAPL/NVDA API-entry diagnostics — session, allowlist flag, selected cache branch. */
@@ -1530,8 +1572,15 @@ export type StockSpotQuote = {
   /** Trade / quote UNIX seconds when known (EODHD realtime timestamp or minute bar). */
   quotedAtSec?: number | null;
   /** Diagnostic — matches crypto live-price `source` (ws tip vs EODHD REST vs chart). */
-  source?: "ws" | "realtime" | "delayed" | "chart";
+  source?: "ws" | "massive" | "yahoo" | "realtime" | "delayed" | "chart";
 };
+
+/** Header / 1D tip may pin when the quote comes from a live tape. */
+export function isStockLiveChartTipSource(source: string | null | undefined): boolean {
+  return source === "ws" || source === "massive" || source === "yahoo";
+}
+
+
 
 function previousCloseFromRealtimePayload(
   rt: Awaited<ReturnType<typeof fetchEodhdUsRealtime>>,
@@ -1719,48 +1768,72 @@ async function enhanceLiveSpotQuoteWithMinuteStore(
 
 /**
  * Live-price API + SSR hot fields.
- * Allowlisted 1D tickers: crypto-style priority — fresh WS minute tip first, then EODHD REST.
- * Others: EODHD realtime/delayed, WS only if REST has no price.
+ * Feel-test aliases: `TSLA_MASSIVE` / `TSLA_YAHOO` / `TSLA_WEBSOCKET`.
+ * Env Yahoo/Massive allowlists optional; plain TSLA/JPM use EODHD WS when on the 1D allowlist.
  */
 export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpotQuote> {
   const now = new Date();
+  const dataTicker = resolveStockDataTicker(ticker);
+
+  // Yahoo / Massive live tip (shared TTL). Feel-test aliases + YAHOO_LIVE_STOCKS / LIVE_TIP_PROVIDER.
+  // Prior close: prefer EODHD/session cache — never Yahoo chartPreviousClose alone.
+  if (usesMassiveLiveStockSpot(ticker) || usesYahooLiveStockSpot(ticker)) {
+    const tip = await getLiveEquityTip(ticker);
+    if (tip) {
+      const base = await getStockSpotQuoteLiveSessionCached(dataTicker);
+      const previousClose =
+        tip.source === "massive"
+          ? tip.previousClose ?? base.previousClose
+          : base.previousClose ?? tip.previousClose;
+      if (getUsEquityMarketSession(now) === "regular") {
+        recordStockSessionMinuteBar(dataTicker, tip.price, now);
+      }
+      return {
+        price: tip.price,
+        previousClose,
+        quotedAtSec: tip.quotedAtSec,
+        source: tip.source,
+      };
+    }
+  }
+
   if (getUsEquityMarketSession(now) === "regular") {
-    requestStockMinuteBarWatch(ticker);
+    requestStockMinuteBarWatch(dataTicker);
     const liveAllowlist = isStock1DLiveMinuteChartTicker(ticker);
 
     if (liveAllowlist) {
       const emptyBase: StockSpotQuote = { price: null, previousClose: null, quotedAtSec: null };
-      const fromWs = await enhanceLiveSpotQuoteWithMinuteStore(ticker, emptyBase, now);
+      const fromWs = await enhanceLiveSpotQuoteWithMinuteStore(dataTicker, emptyBase, now);
       const wsPrice = fromWs.price;
       if (wsPrice != null && Number.isFinite(wsPrice) && wsPrice > 0) {
-        const base = await getStockSpotQuoteLiveSessionCached(ticker);
+        const base = await getStockSpotQuoteLiveSessionCached(dataTicker);
         const quote: StockSpotQuote = {
           price: wsPrice,
           previousClose: base.previousClose,
           quotedAtSec: fromWs.quotedAtSec,
           source: "ws",
         };
-        recordStockSessionMinuteBar(ticker, wsPrice, now);
+        recordStockSessionMinuteBar(dataTicker, wsPrice, now);
         return quote;
       }
     }
 
-    const base = await getStockSpotQuoteLiveSessionCached(ticker);
+    const base = await getStockSpotQuoteLiveSessionCached(dataTicker);
     const quote =
       base.price != null && Number.isFinite(base.price) && base.price > 0
         ? { ...base, source: base.source ?? ("realtime" as const) }
-        : await enhanceLiveSpotQuoteWithMinuteStore(ticker, base, now);
+        : await enhanceLiveSpotQuoteWithMinuteStore(dataTicker, base, now);
     if (
       liveAllowlist &&
       quote.price != null &&
       Number.isFinite(quote.price) &&
       quote.price > 0
     ) {
-      recordStockSessionMinuteBar(ticker, quote.price, now);
+      recordStockSessionMinuteBar(dataTicker, quote.price, now);
     }
     return quote;
   }
-  return getStockSpotQuoteCached(ticker);
+  return getStockSpotQuoteCached(dataTicker);
 }
 
 /** Live-price API + SSR hot fields — shared cache during regular session. */

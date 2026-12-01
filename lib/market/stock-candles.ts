@@ -11,8 +11,18 @@ import {
   type OhlcBar,
 } from "@/lib/market/eodhd-ohlc";
 import { fetchEodhdUsRealtime } from "@/lib/market/eodhd-realtime";
+import { STOCK_DISPLAY_TZ } from "@/lib/market/chart-timestamp-format";
+import {
+  isStock1DMultiSessionShowingCompletedDay,
+  resolveStock1DMultiSessionDisplayYmd,
+  stock1DMultiSessionWallClockBounds,
+  STOCK_1D_MULTI_SESSION_AXIS_END_HOUR,
+  STOCK_1D_MULTI_SESSION_PRE_START_HOUR,
+  usesStock1DMultiSessionChart,
+} from "@/lib/market/stock-1d-multi-session";
 import { getStockChartPointsForApi } from "@/lib/market/stock-chart-data";
 import type { StockChartRange } from "@/lib/market/stock-chart-types";
+import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
 export type StockCandleInterval = "5m" | "30m" | "1d" | "1w" | "1mo";
@@ -24,10 +34,14 @@ export type StockCandlesResponse = {
   candles: OhlcBar[];
   /** US regular or post-market session — today's candles are still forming; clients refresh ~1/min. */
   live: boolean;
+  /** Robinhood-style 1D: candles span pre → AH (4a–8p), not RTH-only. */
+  multiSession?: boolean;
 };
 
 const US_REGULAR_OPEN_MIN = 9 * 60 + 30;
 const US_REGULAR_CLOSE_MIN = 16 * 60;
+const MULTI_SESSION_OPEN_MIN = STOCK_1D_MULTI_SESSION_PRE_START_HOUR * 60;
+const MULTI_SESSION_CLOSE_MIN = STOCK_1D_MULTI_SESSION_AXIS_END_HOUR * 60;
 const RECENT_DAILY_YEARS = 6;
 /** EODHD finalizes US intraday bars 2–3h after after-hours end (20:00 ET). */
 const INTRADAY_FINALIZED_HOUR_ET = 23;
@@ -144,6 +158,166 @@ async function latestSessionCandlesFromLineChart(symbol: string): Promise<{ ymd:
   return { ymd, bars: aggregateBy(rows.filter((r) => r.ymd === ymd), (r) => `${r.bucket}`) };
 }
 
+function filterMultiSessionDayBars(bars: readonly OhlcBar[], displayYmd: string): OhlcBar[] {
+  return bars.filter((b) => {
+    const { ymd, minutes } = nyYmdAndMinutes(b.time);
+    return ymd === displayYmd && minutes >= MULTI_SESSION_OPEN_MIN && minutes <= MULTI_SESSION_CLOSE_MIN;
+  });
+}
+
+/** Aggregate 1m close prints into 5m OHLC candles for the display day. */
+function aggregateClosesTo5m(
+  prints: readonly { time: number; value: number }[],
+  displayYmd: string,
+): OhlcBar[] {
+  const rows: (OhlcBar & { ymd: string; bucket: number })[] = [];
+  for (const p of prints) {
+    if (!Number.isFinite(p.value) || p.value <= 0) continue;
+    const time = Math.floor(p.time / 60) * 60;
+    const { ymd, minutes } = nyYmdAndMinutes(time);
+    if (ymd !== displayYmd) continue;
+    if (minutes < MULTI_SESSION_OPEN_MIN || minutes > MULTI_SESSION_CLOSE_MIN) continue;
+    const bucket = Math.floor(minutes / 5) * 5;
+    rows.push({
+      ymd,
+      bucket,
+      time: time - (minutes - bucket) * 60,
+      open: p.value,
+      high: p.value,
+      low: p.value,
+      close: p.value,
+    });
+  }
+  if (!rows.length) return [];
+  rows.sort((a, b) => a.time - b.time);
+  return aggregateBy(rows, (r) => `${r.ymd}-${r.bucket}`);
+}
+
+/**
+ * 5m candles across the multi-session 1D window (pre → AH, typically 4a–8p ET).
+ * Prefer real EODHD/Yahoo OHLC; fall back to synthesizing from the 1D line.
+ */
+async function loadMultiSession1DCandles(routeTicker: string, now: Date): Promise<OhlcBar[]> {
+  const symbol = resolveStockDataTicker(routeTicker);
+  const displayYmd = resolveStock1DMultiSessionDisplayYmd(now);
+  const completed = isStock1DMultiSessionShowingCompletedDay(now);
+  const { start, end } = stock1DMultiSessionWallClockBounds(displayYmd, STOCK_DISPLAY_TZ, {
+    fromPreMarket: true,
+    now,
+  });
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const to = completed ? end : Math.min(nowSec, end);
+
+  // 1) EODHD real 5m OHLC in the 4a–8p window.
+  try {
+    const eodhd = (await fetchEodhdIntradayOhlc(symbol, start, to, "5m")) ?? [];
+    const filtered = dropIntradayVolumeOutliers(filterMultiSessionDayBars(eodhd, displayYmd));
+    if (filtered.length >= 8) return filtered;
+  } catch {
+    /* fall through */
+  }
+
+  // 2) Yahoo 1m includePrePost → 5m OHLC (same source as *_YAHOO / *_MASSIVE line charts).
+  try {
+    const url =
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}` +
+      `?interval=1m&range=5d&includePrePost=true`;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6_000);
+    try {
+      const res = await fetch(url, {
+        signal: ac.signal,
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "Mozilla/5.0 (compatible; Finsepa/1.0)",
+        },
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          chart?: {
+            result?: Array<{
+              timestamp?: number[];
+              indicators?: {
+                quote?: Array<{
+                  open?: Array<number | null>;
+                  high?: Array<number | null>;
+                  low?: Array<number | null>;
+                  close?: Array<number | null>;
+                  volume?: Array<number | null>;
+                }>;
+              };
+            }>;
+          };
+        };
+        const result = json.chart?.result?.[0];
+        const ts = result?.timestamp ?? [];
+        const q = result?.indicators?.quote?.[0];
+        const rows: (OhlcBar & { ymd: string; bucket: number })[] = [];
+        for (let i = 0; i < ts.length; i++) {
+          const time = typeof ts[i] === "number" ? Math.floor(ts[i]!) : null;
+          const close = num(q?.close?.[i]);
+          const open = num(q?.open?.[i]) ?? close;
+          const high = num(q?.high?.[i]) ?? close;
+          const low = num(q?.low?.[i]) ?? close;
+          if (time == null || close == null || open == null || high == null || low == null) continue;
+          if (time < start || time > to) continue;
+          const { ymd, minutes } = nyYmdAndMinutes(time);
+          if (ymd !== displayYmd) continue;
+          if (minutes < MULTI_SESSION_OPEN_MIN || minutes > MULTI_SESSION_CLOSE_MIN) continue;
+          const bucket = Math.floor(minutes / 5) * 5;
+          const vol = num(q?.volume?.[i]);
+          rows.push({
+            ymd,
+            bucket,
+            time: time - (minutes - bucket) * 60,
+            open,
+            high: Math.max(high, open, close),
+            low: Math.min(low, open, close),
+            close,
+            volume: vol != null && vol >= 0 ? vol : undefined,
+          });
+        }
+        rows.sort((a, b) => a.time - b.time);
+        const yahoo5m = aggregateBy(rows, (r) => `${r.ymd}-${r.bucket}`);
+        if (yahoo5m.length >= 8) return dropIntradayVolumeOutliers(yahoo5m);
+        if (yahoo5m.length > 0) return yahoo5m;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    /* fall through */
+  }
+
+  // 3) Synthesize 5m from the multi-session 1D line (last resort).
+  try {
+    const points = await getStockChartPointsForApi(routeTicker, "1D", "price");
+    const fromLine = aggregateClosesTo5m(
+      points
+        .filter((p) => Number.isFinite(p.value) && p.value > 0)
+        .map((p) => ({ time: p.time, value: p.value })),
+      displayYmd,
+    );
+    if (fromLine.length > 0) return fromLine;
+  } catch {
+    /* fall through */
+  }
+
+  // 4) RTH-only so the candle toggle never shows a blank chart.
+  const rth = await latestSessionCandlesFromLineChart(symbol);
+  return rth?.bars ?? [];
+}
+
+function num(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim()) {
+    const n = Number(v.replace(/,/g, ""));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 const getRecentDailyBars = unstable_cache(
   async (symbol: string): Promise<DailyOhlcBar[]> => {
     const today = utcYmd(new Date());
@@ -191,10 +365,28 @@ function regularSessionBarsByDay(bars: readonly OhlcBar[]): Map<string, { bar: O
 }
 
 export async function loadStockCandles(ticker: string, range: StockChartRange): Promise<StockCandlesResponse> {
-  const symbol = ticker.trim().toUpperCase();
+  const routeTicker = ticker.trim().toUpperCase();
+  const symbol = resolveStockDataTicker(routeTicker);
   const now = new Date();
   const session = getUsEquityMarketSession(now);
   const live = session === "regular" || session === "post";
+
+  if (range === "1D" && usesStock1DMultiSessionChart(routeTicker)) {
+    const candles = await loadMultiSession1DCandles(routeTicker, now);
+    const completed = isStock1DMultiSessionShowingCompletedDay(now);
+    return {
+      ticker: symbol,
+      range,
+      interval: "5m",
+      candles,
+      live: live && !completed,
+      // Keep multi-session axis only when we actually have extended-hours coverage.
+      multiSession: candles.some((c) => {
+        const { minutes } = nyYmdAndMinutes(c.time);
+        return minutes < US_REGULAR_OPEN_MIN || minutes >= US_REGULAR_CLOSE_MIN;
+      }),
+    };
+  }
 
   if (range === "1D" || range === "5D") {
     const nowSec = Math.floor(now.getTime() / 1000);

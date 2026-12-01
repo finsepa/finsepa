@@ -20,8 +20,24 @@ import { readMarketSnapshot } from "@/lib/market/market-snapshot-store";
 import { rebuildMarketSnapshotBlobSingleFlight } from "@/lib/market/market-snapshot-rebuild";
 import { loadPortfolioSymbolEodBars } from "@/lib/portfolio/data/load-portfolio-eod-bars";
 import { fetchEodhdIntraday } from "@/lib/market/eodhd-intraday";
+import { getLiveEquity1dBars } from "@/lib/market/live-equity-tip-provider";
+import { usesYahooLiveIndexSpot } from "@/lib/market/yahoo-live-indices";
 
 const INDEX_CARD_EODHD_SYMBOLS = ["GSPC.INDX", "NDX.INDX", "DJI.INDX", "IWM.US", "VIX.INDX"] as const;
+
+/** Shared-cache Yahoo 1m closes → downsampled sparkline for index cards. */
+async function yahooSparklineSeries(eodhdSymbol: string): Promise<number[]> {
+  if (!usesYahooLiveIndexSpot(eodhdSymbol)) return [];
+  const bars = await getLiveEquity1dBars(eodhdSymbol);
+  if (bars.length < 2) return [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const dayStart = nowSec - 20 * 3600;
+  const closes = bars
+    .filter((b) => b.time >= dayStart && b.time <= nowSec)
+    .map((b) => b.value)
+    .filter((v) => Number.isFinite(v) && v > 0);
+  return sample(closes);
+}
 
 function indexCardSymbolsHaveDerivedSparklines(indicesDerived: SimpleIndicesDerived): boolean {
   return INDEX_CARD_EODHD_SYMBOLS.every((sym) => (indicesDerived[sym]?.last5DailyCloses?.length ?? 0) >= 2);
@@ -131,8 +147,24 @@ async function loadSimpleIndexCardsUncached(): Promise<IndexCardData[]> {
 
   const skipIntraday =
     epoch.mode === "frozen" || indexCardSymbolsHaveDerivedSparklines(indicesDerived);
+
+  // Prefer shared Yahoo 1D bars when YAHOO_LIVE_INDICES / stock `*` is on (same cache as asset pages).
+  const [yahooSpx, yahooNdx, yahooDji, yahooRut, yahooVix] = await Promise.all([
+    yahooSparklineSeries("GSPC.INDX"),
+    yahooSparklineSeries("NDX.INDX"),
+    yahooSparklineSeries("DJI.INDX"),
+    yahooSparklineSeries("IWM.US"),
+    yahooSparklineSeries("VIX.INDX"),
+  ]);
+  const yahooCovers =
+    yahooSpx.length >= 2 &&
+    yahooNdx.length >= 2 &&
+    yahooDji.length >= 2 &&
+    yahooRut.length >= 2 &&
+    yahooVix.length >= 2;
+
   const [spxIntradaySettled, ndxIntradaySettled, djiIntradaySettled, rutIntradaySettled, vixIntradaySettled] =
-    skipIntraday
+    skipIntraday || yahooCovers
     ? [
         { status: "fulfilled" as const, value: [] },
         { status: "fulfilled" as const, value: [] },
@@ -149,26 +181,16 @@ async function loadSimpleIndexCardsUncached(): Promise<IndexCardData[]> {
     fetchEodhdIntraday("VIX.INDX", fromUnix, toUnix, "5m"),
   ]);
 
-  const spxSeries =
-    spxIntradaySettled.status === "fulfilled" && spxIntradaySettled.value
-      ? sample(spxIntradaySettled.value.map((b) => b.close).filter((v) => Number.isFinite(v)))
+  const eodhdSeries = (settled: PromiseSettledResult<{ close: number }[] | null | undefined>) =>
+    settled.status === "fulfilled" && settled.value
+      ? sample(settled.value.map((b) => b.close).filter((v) => Number.isFinite(v)))
       : [];
-  const ndxSeries =
-    ndxIntradaySettled.status === "fulfilled" && ndxIntradaySettled.value
-      ? sample(ndxIntradaySettled.value.map((b) => b.close).filter((v) => Number.isFinite(v)))
-      : [];
-  const djiSeries =
-    djiIntradaySettled.status === "fulfilled" && djiIntradaySettled.value
-      ? sample(djiIntradaySettled.value.map((b) => b.close).filter((v) => Number.isFinite(v)))
-      : [];
-  const rutSeries =
-    rutIntradaySettled.status === "fulfilled" && rutIntradaySettled.value
-      ? sample(rutIntradaySettled.value.map((b) => b.close).filter((v) => Number.isFinite(v)))
-      : [];
-  const vixSeries =
-    vixIntradaySettled.status === "fulfilled" && vixIntradaySettled.value
-      ? sample(vixIntradaySettled.value.map((b) => b.close).filter((v) => Number.isFinite(v)))
-      : [];
+
+  const spxSeries = yahooSpx.length >= 2 ? yahooSpx : eodhdSeries(spxIntradaySettled);
+  const ndxSeries = yahooNdx.length >= 2 ? yahooNdx : eodhdSeries(ndxIntradaySettled);
+  const djiSeries = yahooDji.length >= 2 ? yahooDji : eodhdSeries(djiIntradaySettled);
+  const rutSeries = yahooRut.length >= 2 ? yahooRut : eodhdSeries(rutIntradaySettled);
+  const vixSeries = yahooVix.length >= 2 ? yahooVix : eodhdSeries(vixIntradaySettled);
 
   const hasDerived = (sym: string) => (indicesDerived[sym]?.last5DailyCloses?.length ?? 0) >= 2;
   /** Longer EOD window when the screener-derived 5d strip is missing (still per-ticker). */

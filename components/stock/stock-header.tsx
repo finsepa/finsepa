@@ -117,6 +117,7 @@ export function StockHeader({
 }: Props) {
   const meta = getStockDetailMetaFromTicker(ticker);
   const symbol = meta.ticker;
+  const feelTestLabel = meta.feelTestLabel?.trim() || null;
   const exchange = headerMeta?.exchange?.trim() ?? "";
   const titleName = headerMeta?.fullName?.trim() ? headerMeta.fullName : meta.name;
   const screenerRank = headerMeta?.screenerRank ?? null;
@@ -382,7 +383,11 @@ export function StockHeader({
             showExtendedHoursColumn ? (
               <div className={`flex flex-col gap-2 ${priceMotionClass}`}>
                 {mobileMainPriceBlock}
-                <StockExtendedHoursPrice quote={extendedHours} loading={extendedHoursLoading} />
+                <StockExtendedHoursPrice
+                  quote={extendedHours}
+                  loading={extendedHoursLoading}
+                  resetKey={symbol}
+                />
               </div>
             ) : (
               mobileMainPriceBlock
@@ -419,6 +424,7 @@ export function StockHeader({
                       </span>
                     </>
                   ) : null}
+                  {feelTestLabel ? <> · Feel: {feelTestLabel}</> : null}
                 </p>
               )}
             </div>
@@ -437,7 +443,11 @@ export function StockHeader({
             <div className={`flex flex-wrap items-end gap-5 ${priceMotionClass}`}>
               {mainPriceBlock}
               {showExtendedHoursColumn ? (
-                <StockExtendedHoursPrice quote={extendedHours} loading={extendedHoursLoading} />
+                <StockExtendedHoursPrice
+                  quote={extendedHours}
+                  loading={extendedHoursLoading}
+                  resetKey={symbol}
+                />
               ) : null}
             </div>
           )}

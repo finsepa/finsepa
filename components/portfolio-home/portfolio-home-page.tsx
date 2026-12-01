@@ -378,7 +378,7 @@ export function PortfolioHomePage() {
         >
           <div className="flex items-start justify-between gap-3">
             <header className="flex min-w-0 flex-col items-start gap-1">
-              <p className="text-xs font-medium text-fg-muted">Total net worth</p>
+              <p className="text-sm font-medium text-fg-muted">Total net worth</p>
               <h1
                 suppressHydrationWarning
                 className={cn(

@@ -2,9 +2,14 @@ import type { IChartApi, Time } from "lightweight-charts";
 import { isBusinessDay, isUTCTimestamp } from "lightweight-charts";
 import type { StockChartPoint } from "@/lib/market/stock-chart-types";
 
-import { nearestPointByChartX, nearestPointByTime } from "@/components/chart/chart-selection-nearest";
+import {
+  chartDataTimeExtent,
+  isPointerOverChartDataX,
+  nearestPointByChartX,
+  nearestPointByTime,
+} from "@/components/chart/chart-selection-nearest";
 
-export { nearestPointByChartX, nearestPointByTime };
+export { chartDataTimeExtent, isPointerOverChartDataX, nearestPointByChartX, nearestPointByTime };
 
 /** Map horizontal scale time from coordinateToTime to unix seconds for nearest-bar lookup. */
 export function horzTimeToUnixSeconds(t: Time | null): number | null {

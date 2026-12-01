@@ -6,6 +6,8 @@ import type { WatchlistCollection } from "@/lib/watchlist/collections";
 import { WatchlistStarToggle } from "@/components/watchlist/watchlist-star-button";
 import { IntentPrefetchLink } from "@/components/layout/intent-prefetch-link";
 import { ChangePct, formatSignedChangePct, ChangeCaretIcon } from "@/components/screener/change-pct";
+import { LiveDigitFlashText } from "@/components/chart/live-digit-flash-text";
+import { formatUsdPrice } from "@/lib/market/key-stats-basic-format";
 import { CompanyLogo } from "./company-logo";
 import { TABLE_END_ALIGNED_PAD_CLASS } from "@/components/screener/screener-table-pad";
 import {
@@ -59,14 +61,31 @@ function ChangeCell({ value }: { value: number | null }) {
   return <ChangePct value={value} />;
 }
 
-function PriceAndChangeCell({ price, change1D }: { price: number | null; change1D: number | null }) {
+function PriceAndChangeCell({
+  price,
+  change1D,
+  resetKey,
+}: {
+  price: number | null;
+  change1D: number | null;
+  resetKey: string;
+}) {
   const hasPrice = price != null && Number.isFinite(price);
   const hasChange = change1D != null && Number.isFinite(change1D);
   const positive = (change1D ?? 0) >= 0;
   return (
     <div className={cn("min-w-0 w-full text-right", TABLE_END_ALIGNED_PAD_CLASS)}>
       <div className="min-w-0 w-full font-['Inter'] text-[14px] font-semibold leading-5 tabular-nums text-fg">
-        {hasPrice ? `$${price!.toFixed(2)}` : "-"}
+        {hasPrice ? (
+          <LiveDigitFlashText
+            value={price}
+            text={formatUsdPrice(price!)}
+            resetKey={resetKey}
+            animate
+          />
+        ) : (
+          "-"
+        )}
       </div>
       <div
         className={cn(
@@ -244,12 +263,25 @@ const ScreenerDataRow = memo(function ScreenerDataRow({
           </div>
 
           <div className="block sm:hidden">
-            <PriceAndChangeCell price={item.price} change1D={item.change1D} />
+            <PriceAndChangeCell
+              price={item.price}
+              change1D={item.change1D}
+              resetKey={tickerKey}
+            />
           </div>
           <div
             className={`${desktopNumericCellClass} font-['Inter'] text-[14px] font-normal leading-5 tabular-nums text-fg`}
           >
-            {item.price != null && Number.isFinite(item.price) ? `$${item.price.toFixed(2)}` : "-"}
+            {item.price != null && Number.isFinite(item.price) ? (
+              <LiveDigitFlashText
+                value={item.price}
+                text={formatUsdPrice(item.price)}
+                resetKey={tickerKey}
+                animate
+              />
+            ) : (
+              "-"
+            )}
           </div>
 
           <div className={desktopNumericCellClass}>

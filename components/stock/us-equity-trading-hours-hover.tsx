@@ -38,7 +38,7 @@ const SEGMENTS: readonly {
     start: [16, 0],
     end: [20, 0],
     minutes: 4 * 60,
-    dotClass: "bg-[#EA580C] dark:bg-[var(--fs-orange)]",
+    dotClass: "bg-accent",
   },
 ];
 

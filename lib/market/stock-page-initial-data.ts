@@ -10,6 +10,7 @@ import {
   stockChartPointsFromDailyBars,
 } from "@/lib/market/stock-chart-data";
 import { usesStock1DLiveWsMinutePipeline } from "@/lib/market/stock-1d-live-minute-chart-tickers";
+import { resolveStockDataTicker, stockFeelTestApproach } from "@/lib/market/stock-feel-test-aliases";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import type { ChartingSeriesPoint } from "@/lib/market/charting-series-types";
 import type { StockDetailHeaderMeta } from "@/lib/market/stock-header-meta";
@@ -261,35 +262,37 @@ function loadNvdaFixturePage(ticker: string, range: StockChartRange): StockPageI
 }
 
 function startStockPageRebuild(ticker: string, now: Date): StockPageRebuildHandle {
+  // Feel-test aliases (`TSLA_YAHOO`): chart/spot keep the route for approach; EODHD/meta use underlying.
+  const dataTicker = resolveStockDataTicker(ticker);
   const to = ymdUtc(now);
   const fromDate = new Date(now);
   fromDate.setUTCFullYear(fromDate.getUTCFullYear() - STOCK_CHART_ALL_LOOKBACK_YEARS);
   const from = ymdUtc(fromDate);
   const range: StockChartRange = DEFAULT_OVERVIEW_RANGE;
 
-  const barsPromise = loadPortfolioSymbolEodBars(ticker, from, to);
+  const barsPromise = loadPortfolioSymbolEodBars(dataTicker, from, to);
   const sortedBarsPromise = barsPromise.then((barsRaw) =>
     barsRaw.length ? [...barsRaw].sort((a, b) => a.date.localeCompare(b.date)) : [],
   );
   const performancePromise = sortedBarsPromise.then((sorted) =>
-    computeStockPerformanceFromSortedDailyBars(sorted, ticker, now),
+    computeStockPerformanceFromSortedDailyBars(sorted, dataTicker, now),
   );
   const annualFromBars = sortedBarsPromise.then((sorted) =>
-    fetchChartingSeriesWithDailyBars(ticker, "annual", sorted, { secBackfill: false }),
+    fetchChartingSeriesWithDailyBars(dataTicker, "annual", sorted, { secBackfill: false }),
   );
   const quarterlyFromBars = sortedBarsPromise.then((sorted) =>
-    fetchChartingSeriesWithDailyBars(ticker, "quarterly", sorted, { secBackfill: false }),
+    fetchChartingSeriesWithDailyBars(dataTicker, "quarterly", sorted, { secBackfill: false }),
   );
 
-  const headerMetaPromise = getStockDetailHeaderMetaForPage(ticker);
+  const headerMetaPromise = getStockDetailHeaderMetaForPage(dataTicker);
   const chartPointsPromise = getStockChartPointsForApi(ticker, range, "price");
   const spotPromise = getStockSpotQuoteForApi(ticker);
   // SSR / cold rebuild: skip SEC press-release backfill (roadmap C). Client key-stats +
   // fundamentals-series APIs still run the full path when the user opens those panels.
-  const keyStatsPromise = buildStockKeyStatsBundle(ticker, { secBackfill: false });
-  const newsPromise = getStockNews(ticker);
-  const profilePromise = fetchEodhdStockProfile(ticker);
-  const peersPromise = getPeersCompareRowsCached(ticker);
+  const keyStatsPromise = buildStockKeyStatsBundle(dataTicker, { secBackfill: false });
+  const newsPromise = getStockNews(dataTicker);
+  const profilePromise = fetchEodhdStockProfile(dataTicker);
+  const peersPromise = getPeersCompareRowsCached(dataTicker);
 
   const aboveFold = (async (): Promise<StockPageInitialData> => {
     const [headerMetaResult, barsResult, chartPointsResult, spotResult] = await Promise.allSettled([
@@ -299,7 +302,7 @@ function startStockPageRebuild(ticker: string, now: Date): StockPageRebuildHandl
       spotPromise,
     ]);
 
-    const headerMeta = fromSettled(headerMetaResult, "headerMeta") ?? headerMetaShell(ticker);
+    const headerMeta = fromSettled(headerMetaResult, "headerMeta") ?? headerMetaShell(dataTicker);
     const barsRaw = fromSettled(barsResult, "eodDaily") ?? [];
     const chartPointsRaw = fromSettled(chartPointsResult, "chart1D");
     const spotQuote = fromSettled(spotResult, "headerLiveSpot");
@@ -312,8 +315,9 @@ function startStockPageRebuild(ticker: string, now: Date): StockPageRebuildHandl
       range === "1D" ? isStock1DLiveSessionMinuteChart(ticker, now) : false;
 
     return {
+      // Keep feel-test route ticker so client chart/live APIs preserve the approach suffix.
       ticker,
-      isEtf: isStockDetailEtf(ticker, headerMeta),
+      isEtf: isStockDetailEtf(dataTicker, headerMeta),
       headerMeta,
       chart: { range, points, liveSessionMinute },
       performance,
@@ -439,7 +443,7 @@ async function resolveStockPageForPersist(page: StockPageInitialData): Promise<S
 /** Snapshots persisted before a session's close was known keep the last intraday bar; pin it to the official close. */
 async function withOfficialClose1D(page: StockPageInitialData): Promise<StockPageInitialData> {
   if (page.chart.range !== "1D" || !page.chart.points.length) return page;
-  const points = await snapStock1DToOfficialClose(page.ticker, page.chart.points);
+  const points = await snapStock1DToOfficialClose(resolveStockDataTicker(page.ticker), page.chart.points);
   return points === page.chart.points ? page : { ...page, chart: { ...page.chart, points } };
 }
 
@@ -470,6 +474,11 @@ export async function loadStockPageInitialData(routeTicker: string): Promise<Sto
   if (!ticker) return null;
 
   if (isSingleAssetMode()) {
+    return loadStockPageInitialDataUncached(ticker);
+  }
+
+  // Feel-test aliases skip the shared TSLA snapshot so each approach stays isolated.
+  if (stockFeelTestApproach(ticker)) {
     return loadStockPageInitialDataUncached(ticker);
   }
 

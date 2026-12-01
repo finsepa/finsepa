@@ -10,6 +10,12 @@ import {
   fetchEodhdUsQuoteDelayed,
   type EodhdUsQuoteDelayedRow,
 } from "@/lib/market/eodhd-us-quote-delayed";
+import { fetchMassiveUsStockLiveQuote } from "@/lib/market/massive-us-stock-snapshot";
+import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
+import {
+  getLiveEquityExtendedHoursQuote,
+  resolveLiveTipProvider,
+} from "@/lib/market/live-equity-tip-provider";
 import { isUsListedStockHeaderMeta, type StockDetailHeaderMeta } from "@/lib/market/stock-header-meta";
 import type { StockExtendedHoursHeader } from "@/lib/market/stock-extended-hours-header-types";
 import { getStockPerformance } from "@/lib/market/stock-performance";
@@ -21,6 +27,8 @@ import {
   lastUsRegularSessionCloseUnix,
 } from "@/lib/market/us-equity-market-session";
 import { resolveUsEquityLiveRegularSessionActive } from "@/lib/market/us-equity-live-session-server";
+import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
+import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
 
 export type { StockExtendedHoursHeader } from "@/lib/market/stock-extended-hours-header-types";
 
@@ -322,6 +330,130 @@ function resolvePriorSessionCloseUsd(
   return positiveUsd(row.previousClosePrice);
 }
 
+type TipExtendedLive = {
+  price: number;
+  timeSec: number;
+  session: "pre" | "post";
+  regularMarketPrice: number | null;
+  previousClose: number | null;
+};
+
+/**
+ * Allowlisted feel-test tips (Yahoo JPM / Massive TSLA) — prefer over EODHD delayed eth.
+ */
+async function resolveAllowlistExtendedHoursLive(
+  ticker: string,
+  now: Date,
+): Promise<TipExtendedLive | null> {
+  const sym = ticker.trim().toUpperCase();
+  if (!sym) return null;
+  const dataTicker = resolveStockDataTicker(sym);
+  const wall = getUsEquityMarketSession(now);
+
+  const tipProvider = resolveLiveTipProvider(sym);
+  const wantMassive = usesMassiveLiveStockSpot(sym) || (usesYahooLiveStockSpot(sym) && tipProvider === "massive");
+  const wantYahoo = usesYahooLiveStockSpot(sym) || tipProvider === "yahoo";
+
+  if (wantMassive) {
+    const q = await fetchMassiveUsStockLiveQuote(dataTicker);
+    if (q) {
+      const fromStamp = inferExtendedHoursSessionFromEthTime(q.quotedAtSec, now);
+      const stampIsExt = isExtendedHoursQuoteTimeSec(q.quotedAtSec);
+
+      let session: "pre" | "post" | null = null;
+      if (wall === "pre" || wall === "post") {
+        if (!stampIsExt) {
+          // Reject stale RTH last trade stamped before the extended session.
+          const anchor = wall === "pre" ? q.previousClose : q.dayClose ?? q.previousClose;
+          if (anchor != null && Math.abs(q.price - anchor) < 0.0001) {
+            /* fall through to Yahoo */
+          } else {
+            session = wall;
+          }
+        } else {
+          session = wall;
+        }
+      } else if (wall === "closed" && stampIsExt) {
+        session = fromStamp;
+      }
+      if (session) {
+        return {
+          price: q.price,
+          timeSec: stampIsExt ? q.quotedAtSec : Math.floor(now.getTime() / 1000),
+          session,
+          regularMarketPrice: q.dayClose,
+          previousClose: q.previousClose,
+        };
+      }
+    }
+  }
+
+  if (wantYahoo && usesYahooLiveStockSpot(sym)) {
+    const q = await getLiveEquityExtendedHoursQuote(dataTicker, now);
+    if (!q) return null;
+    return {
+      price: q.price,
+      timeSec: q.quotedAtSec,
+      session: q.session,
+      regularMarketPrice: q.regularMarketPrice,
+      previousClose: q.previousClose,
+    };
+  }
+
+  return null;
+}
+
+function assembleExtendedHoursHeader(args: {
+  live: { price: number; timeSec: number; session: "pre" | "post" };
+  closePrice: number;
+  previousClose: number | null;
+  performance: StockPerformance | null;
+  calendarCloseTs: number;
+  now: Date;
+  liveRegularSessionActive: boolean | null;
+}): StockExtendedHoursHeader | null {
+  const {
+    live,
+    closePrice,
+    previousClose,
+    performance,
+    calendarCloseTs,
+    now,
+    liveRegularSessionActive,
+  } = args;
+  const extendedPrice = live.price;
+  const wallSession = getUsEquityMarketSession(now);
+
+  const wallTreatsAsLivePost = wallSession === "post" && liveRegularSessionActive !== false;
+  if (wallTreatsAsLivePost && Math.abs(extendedPrice - closePrice) < 0.0001) {
+    return null;
+  }
+
+  const priorDay =
+    priorSessionDayChangeFromPerformance(performance, previousClose) ??
+    priorSessionDayChangeFromPerformance(performance, null);
+
+  const closeTs = resolveAtCloseUnixForExtendedQuote(live, calendarCloseTs, STOCK_DISPLAY_TZ);
+  const extendedChangeAbs = extendedPrice - closePrice;
+  const extendedChangePct = (extendedChangeAbs / closePrice) * 100;
+  const session = live.session;
+  const extendedTs =
+    session === "pre" ? resolvePreMarketDisplayTimeSec(live.timeSec, now) : live.timeSec;
+
+  return {
+    session,
+    closePrice,
+    closeChangeAbs: priorDay?.changeAbs ?? null,
+    closeChangePct: priorDay?.changePct ?? null,
+    closeTimestampLabel: formatStockHeaderAtClosePeriodLabel(closeTs, STOCK_DISPLAY_TZ),
+    extendedPrice,
+    extendedChangeAbs,
+    extendedChangePct,
+    extendedTimeUnix: extendedTs,
+    extendedTimestampLabel: formatStockExtendedHoursSessionLabel(session, extendedTs, STOCK_DISPLAY_TZ),
+  };
+}
+
 /**
  * Dual-column header quote outside US regular session (regular close + live extended).
  * Returns null during regular session or non-US listings.
@@ -337,18 +469,43 @@ export async function buildStockExtendedHoursHeaderQuote(
   if (!isUsListedStockHeaderMeta(meta)) return null;
   if (!isUsEquityExtendedHoursHeaderEligible(now, liveRegularSessionActive)) return null;
 
-  const row = await fetchEodhdUsQuoteDelayed(ticker);
+  const calendarCloseTs = lastUsRegularSessionCloseUnix(now, STOCK_DISPLAY_TZ);
+  const wallSession = getUsEquityMarketSession(now);
+
+  // Approach gates (Yahoo / Massive) stay on the route ticker; EODHD uses underlying
+  // (`TSLA_WEBSOCKET` → `TSLA`) so feel-test aliases don't 404 the delayed quote.
+  const tip = await resolveAllowlistExtendedHoursLive(ticker, now);
+  if (tip) {
+    const closePrice =
+      wallSession === "pre" || tip.session === "pre"
+        ? positiveUsd(sessionCloseUsd) ??
+          positiveUsd(performance?.price) ??
+          tip.previousClose
+        : positiveUsd(sessionCloseUsd) ??
+          tip.regularMarketPrice ??
+          positiveUsd(performance?.price) ??
+          tip.previousClose;
+    if (closePrice == null) return null;
+    return assembleExtendedHoursHeader({
+      live: tip,
+      closePrice,
+      previousClose: tip.previousClose,
+      performance,
+      calendarCloseTs,
+      now,
+      liveRegularSessionActive,
+    });
+  }
+
+  const dataTicker = resolveStockDataTicker(ticker);
+  const row = await fetchEodhdUsQuoteDelayed(dataTicker);
   if (!row) return null;
 
-  const calendarCloseTs = lastUsRegularSessionCloseUnix(now, STOCK_DISPLAY_TZ);
   const live = resolveExtendedHoursLiveQuote(row, calendarCloseTs, now);
   if (!live) return null;
 
-  const closeTs = resolveAtCloseUnixForExtendedQuote(live, calendarCloseTs, STOCK_DISPLAY_TZ);
-
   const extendedPrice = live.price;
   const previousClose = positiveUsd(row.previousClosePrice);
-  const wallSession = getUsEquityMarketSession(now);
 
   const closePrice =
     wallSession === "pre"
@@ -356,39 +513,15 @@ export async function buildStockExtendedHoursHeaderQuote(
       : resolveRegularSessionCloseUsd(row, extendedPrice, performance, sessionCloseUsd);
   if (closePrice == null) return null;
 
-  // During live post, hide until extended quote moves off the official close.
-  // When fully closed (overnight/weekend/holiday), still show the last after-hours print.
-  const wallTreatsAsLivePost = wallSession === "post" && liveRegularSessionActive !== false;
-  if (wallTreatsAsLivePost && Math.abs(extendedPrice - closePrice) < 0.0001) {
-    return null;
-  }
-
-  const priorDay =
-    priorSessionDayChangeFromPerformance(performance, previousClose) ??
-    priorSessionDayChangeFromPerformance(performance, null);
-
-  const closeChangeAbs = priorDay?.changeAbs ?? null;
-  const closeChangePct = priorDay?.changePct ?? null;
-
-  const extendedChangeAbs = extendedPrice - closePrice;
-  const extendedChangePct = (extendedChangeAbs / closePrice) * 100;
-
-  const session = live.session;
-  const extendedTs =
-    session === "pre" ? resolvePreMarketDisplayTimeSec(live.timeSec, now) : live.timeSec;
-
-  return {
-    session,
+  return assembleExtendedHoursHeader({
+    live,
     closePrice,
-    closeChangeAbs,
-    closeChangePct,
-    closeTimestampLabel: formatStockHeaderAtClosePeriodLabel(closeTs, STOCK_DISPLAY_TZ),
-    extendedPrice,
-    extendedChangeAbs,
-    extendedChangePct,
-    extendedTimeUnix: extendedTs,
-    extendedTimestampLabel: formatStockExtendedHoursSessionLabel(session, extendedTs, STOCK_DISPLAY_TZ),
-  };
+    previousClose,
+    performance,
+    calendarCloseTs,
+    now,
+    liveRegularSessionActive,
+  });
 }
 
 /** Client poll — {@link REVALIDATE_STOCK_1D_LIVE_SPOT} server cache on delayed quote coalesces provider GETs. */
@@ -400,9 +533,13 @@ export async function getStockExtendedHoursQuoteForApi(
   if (!isUsListedStockHeaderMeta(meta)) return null;
   const now = new Date();
   const sym = ticker.trim().toUpperCase();
-  const liveRegularSessionActive = await resolveUsEquityLiveRegularSessionActive(sym, now);
+  const dataTicker = resolveStockDataTicker(sym);
+  const liveRegularSessionActive = await resolveUsEquityLiveRegularSessionActive(
+    dataTicker,
+    now,
+  );
   if (!isUsEquityExtendedHoursHeaderEligible(now, liveRegularSessionActive)) return null;
-  const performance = await getStockPerformance(sym);
+  const performance = await getStockPerformance(dataTicker);
   return buildStockExtendedHoursHeaderQuote(
     sym,
     performance,

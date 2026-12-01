@@ -14,8 +14,14 @@ import { fetchEodhdIntraday } from "@/lib/market/eodhd-intraday";
 import { fetchEodhdRealtimeSymbolsRaw } from "@/lib/market/eodhd-realtime";
 import { fetchKrakenUsdLastPrice, usesKrakenHeaderSpot } from "@/lib/market/kraken-crypto-ticker";
 import { fetchOkxUsdtLastPrice, usesOkxHeaderSpot } from "@/lib/market/okx-crypto-ticker";
+import { fetchYahooChartLastQuote } from "@/lib/market/yahoo-chart-quote";
+import {
+  usesYahooFeelTestCrypto,
+  yahooSymbolForCryptoBase,
+} from "@/lib/market/yahoo-feel-test";
 
 export type CryptoLiveSpotSource =
+  | "yahoo"
   | "binance"
   | "kraken"
   | "okx"
@@ -55,6 +61,17 @@ function isPositive(n: unknown): n is number {
 export async function getCryptoLiveSpotForHeader(routeSymbol: string): Promise<CryptoLiveSpot | null> {
   const trimmed = routeSymbol.trim();
   const nowSec = Math.floor(Date.now() / 1000);
+
+  // 0a) Weekend feel-test: Yahoo chart last (BTC) before Binance so we can judge Yahoo “live”.
+  if (usesYahooFeelTestCrypto(trimmed)) {
+    const ySym = yahooSymbolForCryptoBase(trimmed);
+    if (ySym) {
+      const yq = await fetchYahooChartLastQuote(ySym);
+      if (yq) {
+        return { price: yq.price, quotedAtSec: yq.quotedAtSec, source: "yahoo" };
+      }
+    }
+  }
 
   // 0) Free exchange last — header only (chart/sparkline stays on 1m WS bars).
   if (usesBinanceHeaderSpot(trimmed)) {

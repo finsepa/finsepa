@@ -83,14 +83,26 @@ const DARK_SURFACE_KEYS = new Set([
 ]);
 
 function parseCssColorToRgb(value: string): [number, number, number] | null {
-  const hex = value.trim().match(/^#([0-9a-f]{6})$/i);
-  if (hex) {
-    const v = parseInt(hex[1]!, 16);
+  const raw = value.trim();
+  const hex6 = raw.match(/^#([0-9a-f]{6})$/i);
+  if (hex6) {
+    const v = parseInt(hex6[1]!, 16);
     return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
   }
-  const rgb = value.trim().match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-  if (rgb) {
-    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  const hex3 = raw.match(/^#([0-9a-f]{3})$/i);
+  if (hex3) {
+    const [r, g, b] = hex3[1]!.split("").map((c) => parseInt(c + c, 16));
+    return [r!, g!, b!];
+  }
+  // Comma syntax: rgb(255, 255, 255) / rgba(...)
+  const rgbComma = raw.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgbComma) {
+    return [Number(rgbComma[1]), Number(rgbComma[2]), Number(rgbComma[3])];
+  }
+  // CSS Color 4 space-separated: rgb(255 255 255) / rgb(255 255 255 / 0.5)
+  const rgbSpace = raw.match(/^rgba?\(\s*(\d+)\s+(\d+)\s+(\d+)/i);
+  if (rgbSpace) {
+    return [Number(rgbSpace[1]), Number(rgbSpace[2]), Number(rgbSpace[3])];
   }
   return null;
 }
@@ -145,6 +157,18 @@ export function resolveFsColorWithAlpha(cssVar: string, alpha: number): string {
   const color = resolveFsColor(cssVar);
   const rgb = parseCssColorToRgb(color);
   return rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})` : color;
+}
+
+/**
+ * Opaque color that looks like `fg` at `alpha` over `bg` — use when canvas alpha is unreliable
+ * (e.g. volume histograms that must stay a quiet wash on the plot).
+ */
+export function resolveFsColorOverBackground(fgVar: string, bgVar: string, alpha: number): string {
+  const fg = parseCssColorToRgb(resolveFsColor(fgVar)) ?? [153, 153, 153];
+  const bg = parseCssColorToRgb(resolveFsColor(bgVar)) ?? (isDarkDocument() ? [0, 0, 0] : [255, 255, 255]);
+  const a = Math.min(1, Math.max(0, alpha));
+  const mix = (i: 0 | 1 | 2) => Math.round(bg[i]! + (fg[i]! - bg[i]!) * a);
+  return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
 }
 
 /**

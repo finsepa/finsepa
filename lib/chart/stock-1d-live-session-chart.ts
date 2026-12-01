@@ -7,6 +7,10 @@ import {
   isUsEquityExtendedHoursHeaderEligible,
 } from "@/lib/market/us-equity-market-session";
 import type { StockChartPoint, StockChartRange } from "@/lib/market/stock-chart-types";
+import {
+  resolveStock1DMultiSessionYmd,
+  stock1DMultiSessionWallClockBounds,
+} from "@/lib/market/stock-1d-multi-session";
 
 export type Stock1DLiveSessionChartOptions = {
   /** False on US holidays — plot the last completed session instead of today's clock window. */
@@ -55,6 +59,118 @@ export const STOCK_1D_EXTENDED_HOURS_LINE_COLOR = "#64748B";
 /** 1D sparkline stops at the regular close — after-hours price is header-only. */
 export function shouldUseStock1DExtendedHoursChart(_now: Date = new Date()): boolean {
   return false;
+}
+
+const MULTI_SESSION_PHASE_ORDER = ["overnight", "pre", "regular", "post"] as const;
+
+/** True when the 1D payload carries overnight/pre/RTH/AH phase tags (JPM/TSLA tip charts). */
+export function stockChartPointsHaveSessionPhases(
+  points: readonly StockChartPoint[],
+): boolean {
+  return points.some((p) => p.sessionPhase != null);
+}
+
+export type Stock1DMultiSessionPhase = (typeof MULTI_SESSION_PHASE_ORDER)[number];
+
+export type Stock1DMultiSessionPhaseSeries = {
+  phase: Stock1DMultiSessionPhase;
+  points: Array<{ time: number; value: number }>;
+};
+
+export type Stock1DMultiSessionPhases = {
+  /** One series per present phase; junction points shared so the line stays continuous. */
+  series: Stock1DMultiSessionPhaseSeries[];
+  latest: Stock1DMultiSessionPhase;
+};
+
+/**
+ * Fixed per-phase split for multi-session 1D.
+ * Data is stable across hover — only bright/dim styling should change under the cursor.
+ */
+export function splitStock1DMultiSessionPhases(
+  points: readonly StockChartPoint[],
+): Stock1DMultiSessionPhases | null {
+  if (!stockChartPointsHaveSessionPhases(points)) return null;
+  const valued = points.filter(
+    (p) =>
+      typeof p.time === "number" &&
+      Number.isFinite(p.time) &&
+      Number.isFinite(p.value) &&
+      p.sessionPhase != null,
+  );
+  if (valued.length < 2) return null;
+
+  const present = MULTI_SESSION_PHASE_ORDER.filter((phase) =>
+    valued.some((p) => p.sessionPhase === phase),
+  );
+  if (present.length < 2) return null;
+
+  const series: Stock1DMultiSessionPhaseSeries[] = [];
+  for (let i = 0; i < present.length; i++) {
+    const phase = present[i]!;
+    let pts = valued
+      .filter((p) => p.sessionPhase === phase)
+      .map((p) => ({ time: p.time, value: p.value }));
+    if (!pts.length) continue;
+    if (i > 0) {
+      const prev = series[series.length - 1];
+      if (prev?.points.length) {
+        const join = prev.points[prev.points.length - 1]!;
+        pts = [{ time: join.time, value: join.value }, ...pts];
+      }
+    }
+    series.push({ phase, points: pts });
+  }
+  if (series.length < 2) return null;
+  return { series, latest: series[series.length - 1]!.phase };
+}
+
+export type Stock1DMultiSessionSplit = {
+  /** Dim sessions before the highlighted phase. */
+  left: Array<{ time: number; value: number }>;
+  /** Bright highlighted phase (idle = latest; hover = phase under cursor). */
+  mid: Array<{ time: number; value: number }>;
+  /** Dim sessions after the highlighted phase. */
+  right: Array<{ time: number; value: number }>;
+  highlightPhase: Stock1DMultiSessionPhase;
+};
+
+/**
+ * Split multi-session 1D into dim | bright | dim by session phase.
+ * Prefer {@link splitStock1DMultiSessionPhases} + style-only hover in the chart.
+ */
+export function splitStock1DMultiSessionDimBright(
+  points: readonly StockChartPoint[],
+  highlightPhase?: StockChartPoint["sessionPhase"] | null,
+): Stock1DMultiSessionSplit | null {
+  const phases = splitStock1DMultiSessionPhases(points);
+  if (!phases) return null;
+  const present = phases.series.map((s) => s.phase);
+  const focus =
+    highlightPhase && present.includes(highlightPhase as Stock1DMultiSessionPhase)
+      ? (highlightPhase as Stock1DMultiSessionPhase)
+      : phases.latest;
+  const focusIdx = present.indexOf(focus);
+  if (focusIdx < 0) return null;
+
+  // Each phase series already carries a junction point from the prior phase.
+  const flatten = (rows: typeof phases.series) => {
+    const out: Array<{ time: number; value: number }> = [];
+    for (let i = 0; i < rows.length; i++) {
+      const pts = rows[i]!.points;
+      if (!pts.length) continue;
+      if (i === 0) out.push(...pts);
+      else out.push(...pts.slice(1));
+    }
+    return out;
+  };
+
+  const left = flatten(phases.series.slice(0, focusIdx));
+  const mid = phases.series[focusIdx]!.points.slice();
+  const right = flatten(phases.series.slice(focusIdx + 1));
+  if (!mid.length) return null;
+  if (!left.length && !right.length) return null;
+  return { left, mid, right, highlightPhase: focus };
 }
 
 export function stock1DLiveSessionExtendedWallClockBounds(
@@ -1269,6 +1385,86 @@ export function applyStock1DLiveSessionTimeScale(
   apply();
 }
 
+/** Whitespace anchors for the Robinhood-style multi-session axis (4a–8p in pre / completed). */
+export function multiSessionSpanWhitespaceData(
+  sessionYmd: string,
+  timeZone: string = STOCK_1D_LIVE_SESSION_TZ,
+): Stock1DLiveSessionLinePoint[] {
+  const { start, end } = stock1DMultiSessionWallClockBounds(sessionYmd, timeZone, { now: new Date() });
+  const interval = STOCK_1D_LIVE_SESSION_BAR_INTERVAL_SEC;
+  const out: Stock1DLiveSessionLinePoint[] = [];
+  for (let t = start; t <= end; t += interval) {
+    out.push({ time: t as UTCTimestamp });
+  }
+  return out;
+}
+
+/** Pin visible range to the multi-session window (empty future hours stay on the right). */
+export function applyStock1DMultiSessionTimeScale(
+  chart: IChartApi,
+  sessionYmd: string,
+  timeZone: string = STOCK_1D_LIVE_SESSION_TZ,
+  onApplied?: () => void,
+): void {
+  const { start: from, end: to } = stock1DMultiSessionWallClockBounds(sessionYmd, timeZone, {
+    now: new Date(),
+  });
+
+  const apply = (attempt = 0) => {
+    const ts = chart.timeScale();
+    const plotW = ts.width();
+    if (plotW < 12 && attempt < LIVE_SESSION_RANGE_RETRIES) {
+      requestAnimationFrame(() => apply(attempt + 1));
+      return;
+    }
+
+    const spanBarCount =
+      Math.floor((to - from) / STOCK_1D_LIVE_SESSION_BAR_INTERVAL_SEC) + 1;
+    const barSpacing =
+      spanBarCount > 1 && plotW > 0 ? plotW / (spanBarCount - 1) : Math.max(0.001, plotW);
+
+    ts.applyOptions({
+      fixLeftEdge: true,
+      fixRightEdge: false,
+      rightOffset: 0,
+      lockVisibleTimeRangeOnResize: true,
+      shiftVisibleRangeOnNewBar: false,
+      allowShiftVisibleRangeOnWhitespaceReplacement: false,
+      barSpacing: Math.max(0.001, barSpacing),
+      minBarSpacing: 0.001,
+    });
+
+    try {
+      ts.setVisibleRange({ from: from as UTCTimestamp, to: to as UTCTimestamp });
+    } catch {
+      if (attempt < LIVE_SESSION_RANGE_RETRIES) {
+        requestAnimationFrame(() => apply(attempt + 1));
+        return;
+      }
+    }
+
+    if (onApplied) {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(onApplied);
+      });
+    }
+  };
+
+  apply();
+}
+
+export function stock1DMultiSessionPlotLeftPx(
+  chart: IChartApi,
+  unix: number,
+  sessionYmd: string,
+  timeZone: string = STOCK_1D_LIVE_SESSION_TZ,
+): number | null {
+  const { start, end } = stock1DMultiSessionWallClockBounds(sessionYmd, timeZone, { now: new Date() });
+  return liveSessionTimeToPlotLeftPx(chart, unix, start, end);
+}
+
+export { resolveStock1DMultiSessionYmd };
+
 export function fitOverviewChartTimeScale(
   chart: IChartApi,
   containerWidthPx: number,
@@ -1283,7 +1479,20 @@ export function fitOverviewChartTimeScale(
   },
   onLiveSessionApplied?: () => void,
 ): void {
-  if (shouldUseStock1DLiveSessionChart(ctx.kind, ctx.range, ctx.points, ctx.holdingsStyle)) {
+  if (
+    !ctx.holdingsStyle &&
+    ctx.kind === "stock" &&
+    ctx.range === "1D" &&
+    stockChartPointsHaveSessionPhases(ctx.points)
+  ) {
+    const ymd = resolveStock1DMultiSessionYmd(ctx.points);
+    applyStock1DMultiSessionTimeScale(chart, ymd, ctx.timeZone, onLiveSessionApplied);
+    return;
+  }
+  if (
+    shouldUseStock1DLiveSessionChart(ctx.kind, ctx.range, ctx.points, ctx.holdingsStyle) &&
+    !stockChartPointsHaveSessionPhases(ctx.points)
+  ) {
     const ymd = resolveStock1DLiveSessionYmd(ctx.points, ctx.timeZone, new Date(), {
       liveSessionMinute: ctx.liveSessionMinute,
     });

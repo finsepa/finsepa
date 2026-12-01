@@ -23,6 +23,12 @@ import {
   SCREENER_INDEX_CARD_LABELS,
   withIndexCardLocalFallbacks,
 } from "@/lib/screener/screener-index-card-fallbacks";
+import {
+  equityLiveChangePct,
+  findEquityLiveQuote,
+} from "@/lib/market/equity-live-quotes-shared";
+import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
 type IndexEntry = {
   name: string;
@@ -126,7 +132,7 @@ export const INDEX_CARDS_SCROLL_CLASS =
   "-mr-4 pl-1 pr-4 mobile-scroll-x md:mx-0 md:overflow-visible md:pl-0 md:pr-0 md:pb-0 md:mb-0";
 
 export const INDEX_CARD_SURFACE_CLASS = cn(
-  // Logo + label + price; change % sits in a top-right badge.
+  // Logo+name row, then price, then % change under price.
   "relative flex w-[7.25625rem] shrink-0 flex-col items-start gap-0.5 overflow-hidden px-3 pt-3.5 pb-2.5 transition max-md:overflow-visible max-md:pt-3.5 max-md:pb-2.5 md:gap-1 sm:px-4 sm:pt-4 sm:pb-3 md:w-auto md:min-w-0 md:shrink",
   MOBILE_ELEVATED_CARD_CLASS,
 );
@@ -163,6 +169,16 @@ export function IndexCards({
   scrollRef?: Ref<HTMLDivElement>;
 }) {
   const [cards, setCards] = useState<IndexCardData[]>(() => seedIndexCards(initialCards));
+  const [equityLiveEnabled, setEquityLiveEnabled] = useState(
+    () => getUsEquityMarketSession(new Date()) !== "closed",
+  );
+  useEffect(() => {
+    const tick = () => setEquityLiveEnabled(getUsEquityMarketSession(new Date()) !== "closed");
+    tick();
+    const id = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const liveQuotes = useEquityLiveQuotes(equityLiveEnabled);
 
   useEffect(() => {
     if (Array.isArray(initialCards) && initialCards.length > 0) {
@@ -201,7 +217,43 @@ export function IndexCards({
     };
   }, [marketCacheSegment, initialCards]);
 
-  const entries = useMemo(() => entriesFromCards(cards, extraCards), [cards, extraCards]);
+  /** Overlay shared tip batch onto card prices; pin sparkline tip when present. */
+  const cardsWithLive = useMemo(() => {
+    if (!equityLiveEnabled || !liveQuotes) return cards;
+    return cards.map((card) => {
+      const symbol = MARKET_INDICES_TODAY.find((row) => row.name === card.name)?.eodhdSymbol;
+      if (!symbol) return card;
+      const q = findEquityLiveQuote(liveQuotes, symbol);
+      if (!q) return card;
+      const pct = equityLiveChangePct(q.price, q.previousClose);
+      const spark = card.sparklineToday;
+      const sparklineToday =
+        spark && spark.length >= 2
+          ? [...spark.slice(0, -1), q.price]
+          : spark;
+      return {
+        ...card,
+        price: q.price,
+        changePercent1D: pct ?? card.changePercent1D,
+        sparklineToday,
+      };
+    });
+  }, [cards, equityLiveEnabled, liveQuotes]);
+
+  const entries = useMemo(() => {
+    const base = entriesFromCards(cardsWithLive, extraCards);
+    if (!equityLiveEnabled || !liveQuotes) return base;
+    return base.map((entry) => {
+      const symbol = entry.logoSymbol;
+      if (!symbol) return entry;
+      const q = findEquityLiveQuote(liveQuotes, symbol);
+      if (!q) return entry;
+      return {
+        ...entry,
+        flashTicks: true,
+      };
+    });
+  }, [cardsWithLive, extraCards, equityLiveEnabled, liveQuotes]);
   const fadeIn = true;
 
   return (
@@ -209,46 +261,49 @@ export function IndexCards({
       <div ref={scrollRef} className={scrollClassName} aria-label="Market indices">
         <div className={gridClassName} style={gridStyle}>
         {entries.map(({ name, price, flashTicks, value, change, positive, neutral, href, logoSymbol, logoUrl }) => {
-          const changeText = (
-            <FadeIn show={fadeIn}>
-              <span
-                className={cn(
-                  INDEX_CARD_CHANGE_TEXT_CLASS,
-                  neutral ? "text-fg-muted" : positive ? "text-up" : "text-down",
-                )}
-                suppressHydrationWarning
-              >
-                {neutral ? null : (
-                  <ChangeCaretIcon direction={positive ? "up" : "down"} />
-                )}
-                <span>{change}</span>
-              </span>
-            </FadeIn>
-          );
-
           const body = (
             <>
-              <div className="mb-2 sm:mb-2.5">
+              <div className="mb-2 flex w-full min-w-0 items-center gap-2 sm:mb-2.5">
                 {logoSymbol ? (
                   <CompanyLogo name={name} logoUrl={logoUrl} symbol={logoSymbol} size="sm" />
                 ) : (
                   <span className="h-6 w-6 shrink-0" aria-hidden />
                 )}
+                <p className="min-w-0 flex-1 truncate text-left text-[14px] font-medium leading-5 text-fg group-hover:underline group-hover:underline-offset-2">
+                  {name}
+                </p>
               </div>
-              <p className="w-full truncate text-left text-[14px] font-medium leading-5 text-fg-muted group-hover:underline group-hover:underline-offset-2">
-                {name}
-              </p>
-              <div className="flex w-full items-end justify-between gap-2">
-                <FadeIn show={fadeIn}>
-                  <p
-                    className="min-w-0 truncate text-left text-[15px] font-bold leading-5 tabular-nums text-fg sm:text-base sm:leading-6"
-                    suppressHydrationWarning
-                  >
-                    {flashTicks ? <LiveDigitFlashText value={price} text={value} /> : value}
-                  </p>
-                </FadeIn>
-                {changeText}
-              </div>
+              <FadeIn show={fadeIn}>
+                <p
+                  className="w-full min-w-0 truncate text-left text-[15px] font-bold leading-5 tabular-nums text-fg sm:text-base sm:leading-6"
+                  suppressHydrationWarning
+                >
+                  {price != null && Number.isFinite(price) ? (
+                    <LiveDigitFlashText
+                      value={price}
+                      text={value}
+                      resetKey={logoSymbol ?? name}
+                      animate={flashTicks}
+                    />
+                  ) : (
+                    value
+                  )}
+                </p>
+              </FadeIn>
+              <FadeIn show={fadeIn}>
+                <span
+                  className={cn(
+                    INDEX_CARD_CHANGE_TEXT_CLASS,
+                    neutral ? "text-fg-muted" : positive ? "text-up" : "text-down",
+                  )}
+                  suppressHydrationWarning
+                >
+                  {neutral ? null : (
+                    <ChangeCaretIcon direction={positive ? "up" : "down"} />
+                  )}
+                  <span>{change}</span>
+                </span>
+              </FadeIn>
             </>
           );
           return href ? (

@@ -1,5 +1,6 @@
 "use client";
 
+import { LiveDigitFlashText } from "@/components/chart/live-digit-flash-text";
 import { isPositivePriceChange } from "@/lib/chart/reconcile-price-change";
 import { PostMarketEarningsIcon } from "@/components/stock/post-market-earnings-icon";
 import { PreMarketEarningsIcon } from "@/components/stock/pre-market-earnings-icon";
@@ -12,12 +13,17 @@ const EXTENDED_HOURS_TIMING_ICON_PX = 14;
 type Props = {
   quote: StockExtendedHoursHeader | null;
   loading?: boolean;
+  /** e.g. ticker — resets digit flash when navigating between symbols. */
+  resetKey?: string;
 };
 
 const extendedHoursShellClass =
   "min-w-0 max-md:border-0 max-md:pl-0 sm:min-w-[9rem] sm:border-l sm:border-stroke sm:pl-6";
 
-export function StockExtendedHoursPrice({ quote, loading = false }: Props) {
+const extendedPriceClass =
+  "text-[22px] font-semibold leading-8 tabular-nums text-fg sm:text-[24px] sm:leading-8";
+
+export function StockExtendedHoursPrice({ quote, loading = false, resetKey }: Props) {
   if (!quote && !loading) return null;
 
   if (loading && !quote) {
@@ -38,13 +44,17 @@ export function StockExtendedHoursPrice({ quote, loading = false }: Props) {
 
   const isPositive = isPositivePriceChange(quote.extendedChangeAbs, quote.extendedChangePct);
   const changeClass = isPositive ? "text-up" : "text-down";
+  const priceText = formatUsdPrice(quote.extendedPrice);
 
   return (
     <div className={extendedHoursShellClass}>
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="text-[22px] font-semibold leading-8 tabular-nums text-fg sm:text-[24px] sm:leading-8">
-          {formatUsdPrice(quote.extendedPrice)}
-        </span>
+        <LiveDigitFlashText
+          value={quote.extendedPrice}
+          text={priceText}
+          resetKey={resetKey}
+          className={extendedPriceClass}
+        />
         <ChangePctParen
           absText={formatSignedUsdAmountGrouped2dp(quote.extendedChangeAbs)}
           value={quote.extendedChangePct}

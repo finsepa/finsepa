@@ -1,9 +1,19 @@
 "use client";
 
 import type { IChartApi, UTCTimestamp } from "lightweight-charts";
-import { resolveStock1DLiveSessionYmd, liveSessionTimeToPlotLeftPx, stock1DLiveSessionExtendedWallClockBounds, stock1DLiveSessionWallClockBounds } from "@/lib/chart/stock-1d-live-session-chart";
+import {
+  resolveStock1DLiveSessionYmd,
+  resolveStock1DMultiSessionYmd,
+  liveSessionTimeToPlotLeftPx,
+  stock1DLiveSessionExtendedWallClockBounds,
+  stock1DLiveSessionWallClockBounds,
+} from "@/lib/chart/stock-1d-live-session-chart";
 import { shouldHideMobileYAxisLabels } from "@/lib/chart/mobile-plot-horizontal-gutter";
 import { usSessionWallClockUnix } from "@/lib/market/chart-timestamp-format";
+import {
+  stock1DMultiSessionAxisSlots,
+  stock1DMultiSessionWallClockBounds,
+} from "@/lib/market/stock-1d-multi-session";
 import type { StockChartRange, StockChartPoint } from "@/lib/market/stock-chart-types";
 
 function isFiniteNumber(n: unknown): n is number {
@@ -751,6 +761,29 @@ export function buildStock1DLiveSessionAxisLabels(
   return out;
 }
 
+/** Multi-session 1D axis: pre/completed 4a–8p; forming RTH/AH 12a–8p. */
+export function buildStock1DMultiSessionAxisLabels(
+  chart: IChartApi,
+  sessionYmd: string,
+  timeZone: string,
+  _plotWidthPx = 0,
+): OverviewAxisLabel[] {
+  const now = new Date();
+  const { start, end } = stock1DMultiSessionWallClockBounds(sessionYmd, timeZone, { now });
+  const out: OverviewAxisLabel[] = [];
+  for (const slot of stock1DMultiSessionAxisSlots({ now })) {
+    const unix = usSessionWallClockUnix(sessionYmd, slot.hour, slot.minute, timeZone);
+    const leftPx = liveSessionTimeToPlotLeftPx(chart, unix, start, end);
+    if (leftPx == null || !Number.isFinite(leftPx)) continue;
+    out.push({
+      key: `multi-1d-${slot.hour}-${slot.minute}`,
+      leftPx,
+      label: formatOverviewAxisHourTickLabel(unix, timeZone),
+    });
+  }
+  return out;
+}
+
 function buildMobile1DHourAxisLabels(
   chart: IChartApi,
   data: readonly StockChartPoint[],
@@ -1057,6 +1090,8 @@ export type OverviewPeriodAxisSyncOptions = {
   stock1DLiveSession?: boolean;
   /** Extend 1D axis through post-market (9:30–20:00 ET). */
   stock1DLiveSessionExtended?: boolean;
+  /** Robinhood-style fixed 12 AM–8 PM ET multi-session 1D (JPM/TSLA). */
+  stock1DMultiSession?: boolean;
   /** False on US holidays — axis pins to the last completed session in the payload. */
   liveSessionMinute?: boolean;
   /** Live 24/7 crypto 1D (BTC): rolling-24h nice-interval hour axis (Google-Finance style). */
@@ -1086,6 +1121,10 @@ export function syncOverviewPeriodAxisLabels(
       plotWidthPx,
       options.cryptoLive1DMinHourStep ?? 1,
     );
+  }
+  if (options?.stock1DMultiSession) {
+    const sessionYmd = resolveStock1DMultiSessionYmd(data);
+    return buildStock1DMultiSessionAxisLabels(chart, sessionYmd, timeZone, plotWidthPx);
   }
   if (options?.stock1DLiveSessionExtended) {
     const sessionYmd =

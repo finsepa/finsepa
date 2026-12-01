@@ -79,6 +79,10 @@ import {
 } from "@/lib/chart/stock-live-poll-intervals";
 import { usesStock1DLiveWsMinutePipeline, usesStock1DLiveWsPostMarketChart } from "@/lib/market/stock-1d-live-minute-chart-tickers";
 import {
+  isStock1DMultiSessionShowingCompletedDay,
+  usesStock1DMultiSessionChart,
+} from "@/lib/market/stock-1d-multi-session";
+import {
   stockPageSsrHasLiveSpotSeed,
   stockPageSsrHasPerformanceSeed,
 } from "@/lib/market/stock-page-ssr-live-seed";
@@ -577,7 +581,7 @@ export function StockPageContent({
   const [headerLiveSpotClient, setHeaderLiveSpotClient] = useState<number | null>(null);
   const [headerPriorCloseClient, setHeaderPriorCloseClient] = useState<number | null>(null);
   const [headerQuoteAtSec, setHeaderQuoteAtSec] = useState(() => Math.floor(Date.now() / 1000));
-  /** Crypto-style quote metadata — tip/sparkline only pins when `source === "ws"`. */
+  /** Crypto-style quote metadata — tip/sparkline pins when `source` is `ws`, `massive`, or `yahoo`. */
   const [headerLiveQuote, setHeaderLiveQuote] = useState<{
     quotedAtSec: number | null;
     source: string | null;
@@ -598,6 +602,8 @@ export function StockPageContent({
 
   const chartLiveSessionMinute = useMemo(() => {
     if (range !== "1D") return false;
+    // JPM/TSLA: multi-session 12a–8p chart owns 1D (not the RTH WS minute pin).
+    if (usesStock1DMultiSessionChart(ticker)) return false;
     const now = new Date();
     if (usesStock1DLiveWsMinutePipeline(ticker, now)) return true;
     if (usesStock1DLiveWsPostMarketChart(ticker, now)) return true;
@@ -757,25 +763,58 @@ export function StockPageContent({
     headerPriorCloseClient ??
     (initialPageData?.ticker === ticker ? (initialPageData.headerPriorCloseUsd ?? null) : null);
 
-  /** 1D chart baseline: close of the session before the one on screen (matches the header's 1D change). */
+  /**
+   * 1D dashed baseline = close of the session before the one on screen.
+   * Pre (Dec 1) → Nov 30 At close ($413.73), not Nov 29 ($400 = that day's open basis).
+   * Overnight completed-day chart → prior of that finished day (Nov 29 when showing Nov 30).
+   */
   const chartPreviousCloseBaseline = useMemo(() => {
-    if (isUsEquityLiveRegularSession(new Date(), liveRegularSessionActive)) {
+    const now = new Date();
+    const day = priorSessionDayChangeFromPerformance(performanceForHeaderFallback, headerPriorCloseForMerge);
+
+    if (usesStock1DMultiSessionChart(ticker)) {
+      if (isStock1DMultiSessionShowingCompletedDay(now)) {
+        const prior = day ? day.closePrice - day.changeAbs : null;
+        return prior != null && Number.isFinite(prior) && prior > 0 ? prior : null;
+      }
+      // Forming pre / RTH / AH: last regular close ("At close").
+      if (day?.closePrice && day.closePrice > 0) return day.closePrice;
       return headerPriorCloseForMerge != null && headerPriorCloseForMerge > 0 ? headerPriorCloseForMerge : null;
     }
-    const day = priorSessionDayChangeFromPerformance(performanceForHeaderFallback, headerPriorCloseForMerge);
+
+    if (isUsEquityLiveRegularSession(now, liveRegularSessionActive)) {
+      return headerPriorCloseForMerge != null && headerPriorCloseForMerge > 0 ? headerPriorCloseForMerge : null;
+    }
     const prior = day ? day.closePrice - day.changeAbs : null;
     return prior != null && Number.isFinite(prior) && prior > 0 ? prior : null;
-  }, [liveRegularSessionActive, headerPriorCloseForMerge, performanceForHeaderFallback]);
+  }, [ticker, liveRegularSessionActive, headerPriorCloseForMerge, performanceForHeaderFallback]);
 
   /**
-   * 1D sparkline / line tip — crypto-style: only when live-price `source === "ws"`
-   * (allowlist regular session). Post-market still pins from extended-hours quote.
+   * 1D sparkline / line tip — crypto-style: only when live-price is a live tape
+   * (`ws` / `massive` / `yahoo`). Post-market / completed multi-session still pins from
+   * the extended-hours header quote so tip badge matches AH/pre price.
    */
   const chartLiveSpotUsd = useMemo(() => {
-    if (!chartLiveSessionMinute || range !== "1D") return null;
+    if (range !== "1D") return null;
     const now = new Date();
+    if (usesStock1DMultiSessionChart(ticker)) {
+      if (getUsEquityMarketSession(now) === "regular") {
+        const tipOk =
+          headerLiveQuote?.source === "ws" ||
+          headerLiveQuote?.source === "massive" ||
+          headerLiveQuote?.source === "yahoo";
+        return tipOk ? headerLiveSpotForMerge : null;
+      }
+      const p = extendedHoursQuote?.extendedPrice;
+      return typeof p === "number" && Number.isFinite(p) && p > 0 ? p : null;
+    }
+    if (!chartLiveSessionMinute) return null;
     if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
-      return headerLiveQuote?.source === "ws" ? headerLiveSpotForMerge : null;
+      const tipOk =
+        headerLiveQuote?.source === "ws" ||
+        headerLiveQuote?.source === "massive" ||
+        headerLiveQuote?.source === "yahoo";
+      return tipOk ? headerLiveSpotForMerge : null;
     }
     if (usesStock1DLiveWsPostMarketChart(ticker, now)) {
       const p = extendedHoursQuote?.extendedPrice;
@@ -792,12 +831,27 @@ export function StockPageContent({
     regularSessionClock,
   ]);
 
-  /** Quote data time for the WS tip pin — never fall back to wall clock (matches crypto). */
+  /** Quote data time for the live tip pin — never fall back to wall clock (matches crypto). */
   const chartLiveQuotedAtSec = useMemo(() => {
-    if (!chartLiveSessionMinute || range !== "1D") return null;
+    if (range !== "1D") return null;
     const now = new Date();
+    if (usesStock1DMultiSessionChart(ticker)) {
+      if (getUsEquityMarketSession(now) === "regular") {
+        const tipOk =
+          headerLiveQuote?.source === "ws" ||
+          headerLiveQuote?.source === "massive" ||
+          headerLiveQuote?.source === "yahoo";
+        return tipOk ? headerLiveQuote.quotedAtSec : null;
+      }
+      return null;
+    }
+    if (!chartLiveSessionMinute) return null;
     if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
-      return headerLiveQuote?.source === "ws" ? headerLiveQuote.quotedAtSec : null;
+      const tipOk =
+        headerLiveQuote?.source === "ws" ||
+        headerLiveQuote?.source === "massive" ||
+        headerLiveQuote?.source === "yahoo";
+      return tipOk ? headerLiveQuote.quotedAtSec : null;
     }
     return null;
   }, [
@@ -810,7 +864,12 @@ export function StockPageContent({
   ]);
 
   const chartLivePostMarketTailTimeUnix = useMemo(() => {
-    if (!chartLiveSessionMinute || range !== "1D") return null;
+    if (range !== "1D") return null;
+    if (usesStock1DMultiSessionChart(ticker)) {
+      const t = extendedHoursQuote?.extendedTimeUnix;
+      return typeof t === "number" && Number.isFinite(t) && t > 0 ? t : null;
+    }
+    if (!chartLiveSessionMinute) return null;
     if (!usesStock1DLiveWsPostMarketChart(ticker, new Date())) return null;
     const t = extendedHoursQuote?.extendedTimeUnix;
     return typeof t === "number" && Number.isFinite(t) && t > 0 ? t : null;
@@ -1422,7 +1481,7 @@ export function StockPageContent({
                     <StockCandleChart
                       ticker={ticker}
                       range={range}
-                      height={300}
+                      height={422}
                       liveSpotUsd={candleLiveSpotUsd}
                       liveQuotedAtSec={candleLiveQuotedAtSec}
                     />

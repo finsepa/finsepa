@@ -340,11 +340,13 @@ export function CryptoPageContent({
   const headerLiveSpotForMerge =
     headerLiveSpotClient ?? (serverMatch?.headerLiveSpotUsd != null ? serverMatch.headerLiveSpotUsd : null);
 
-  /** Crypto 24H chart tip only — same WS price/time as the header; null falls back to series tip. */
+  /** Crypto 24H chart tip — WS minute tip, or Yahoo feel-test last (BTC weekend spike). */
+  const cryptoLiveTipOk =
+    headerLiveQuote?.source === "ws" || headerLiveQuote?.source === "yahoo";
   const cryptoLiveWsTipSpot =
-    isLiveCrypto && headerLiveQuote?.source === "ws" ? headerLiveSpotClient : null;
+    isLiveCrypto && cryptoLiveTipOk ? headerLiveSpotClient : null;
   const cryptoLiveWsTipQuotedAtSec =
-    isLiveCrypto && headerLiveQuote?.source === "ws" ? headerLiveQuote.quotedAtSec : null;
+    isLiveCrypto && cryptoLiveTipOk ? headerLiveQuote.quotedAtSec : null;
 
   const showCandles = chartType === "candles" && chartSeries === "price" && comparePicks.length === 0;
 
