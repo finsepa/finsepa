@@ -21,7 +21,6 @@ import {
   type EquityLiveQuote,
 } from "@/lib/market/equity-live-quotes-shared";
 import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
-import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
 function itemStillWatched(item: WatchlistEnrichedItem, watched: Set<string>): boolean {
   return isWatchlistTickerWatched(watched, item.storageKey);
@@ -234,20 +233,13 @@ export function useWatchlistEnrichedItems(options: UseWatchlistEnrichedItemsOpti
   const hasCrypto = useMemo(() => items.some((r) => r.kind === "crypto"), [items]);
   const liveQuotes = useCryptoLiveQuotes(enabled && hasCrypto);
 
-  const [equityLiveEnabled, setEquityLiveEnabled] = useState(
-    () => getUsEquityMarketSession(new Date()) !== "closed",
-  );
-  useEffect(() => {
-    if (!enabled) return;
-    const tick = () => setEquityLiveEnabled(getUsEquityMarketSession(new Date()) !== "closed");
-    tick();
-    const id = window.setInterval(tick, 30_000);
-    return () => window.clearInterval(id);
-  }, [enabled]);
+  // Match iOS Markets/watchlist — keep tip overlay overnight so cash-day % stays fresh.
+  const equityLiveEnabled = enabled;
 
   const equityLiveSymbols = useMemo(() => {
     const out: string[] = [];
     for (const r of items) {
+      // Watchlist stores ETFs as `stock` (same tip path as Markets equities).
       if (r.kind !== "stock" && r.kind !== "index") continue;
       const sym = (r.symbol || r.storageKey).trim().toUpperCase();
       if (sym) out.push(sym);
@@ -255,7 +247,7 @@ export function useWatchlistEnrichedItems(options: UseWatchlistEnrichedItemsOpti
     return out;
   }, [items]);
   const equityLiveQuotes = useEquityLiveQuotes(
-    enabled && equityLiveEnabled && equityLiveSymbols.length > 0,
+    equityLiveEnabled && equityLiveSymbols.length > 0,
     equityLiveSymbols,
   );
 
@@ -266,11 +258,11 @@ export function useWatchlistEnrichedItems(options: UseWatchlistEnrichedItemsOpti
           ? overlayCryptoLiveQuote(r, findCryptoLiveQuote(liveQuotes, r.storageKey || r.symbol), "pct1d")
           : r;
       }
-      if (!equityLiveEnabled || !equityLiveQuotes) return r;
+      if (!equityLiveQuotes) return r;
       if (r.kind !== "stock" && r.kind !== "index") return r;
       return overlayEquityWatchlistQuote(r, findEquityLiveQuote(equityLiveQuotes, r.symbol || r.storageKey));
     });
-  }, [items, liveQuotes, equityLiveEnabled, equityLiveQuotes]);
+  }, [items, liveQuotes, equityLiveQuotes]);
 
   const stocks = useMemo(
     () => sortEnrichedItemsByTickerOrder(liveItems.filter((r) => r.kind === "stock"), watchedTickers),

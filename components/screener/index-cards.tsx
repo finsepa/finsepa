@@ -28,7 +28,6 @@ import {
   findEquityLiveQuote,
 } from "@/lib/market/equity-live-quotes-shared";
 import { useEquityLiveQuotes, useInViewport } from "@/lib/market/use-equity-live-quotes";
-import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
 type IndexEntry = {
   name: string;
@@ -171,15 +170,8 @@ export function IndexCards({
   const [cards, setCards] = useState<IndexCardData[]>(() => seedIndexCards(initialCards));
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const surfaceInView = useInViewport(surfaceRef, true);
-  const [equityLiveEnabled, setEquityLiveEnabled] = useState(
-    () => getUsEquityMarketSession(new Date()) !== "closed",
-  );
-  useEffect(() => {
-    const tick = () => setEquityLiveEnabled(getUsEquityMarketSession(new Date()) !== "closed");
-    tick();
-    const id = window.setInterval(tick, 30_000);
-    return () => window.clearInterval(id);
-  }, []);
+  // Always on — match iOS index strip (overnight tip keeps cash-day % honest).
+  const equityLiveEnabled = true;
   const equityLiveSymbols = useMemo(
     () =>
       MARKET_INDICES_TODAY.map((row) => row.eodhdSymbol)

@@ -472,6 +472,46 @@ export async function updateWatchlistCollectionSectionsLayoutOnServer(
   await touchWatchlistUserState(supabase, userId);
 }
 
+/** Updates collection `sort_order` to match `orderedCollectionIds` (tab order). */
+export async function reorderWatchlistCollectionsOnServer(
+  supabase: SupabaseClient,
+  userId: string,
+  orderedCollectionIds: string[],
+): Promise<void> {
+  const collections = await listCollectionsForUser(supabase, userId);
+  if (!collections.length) {
+    throw new WatchlistValidationError("No watchlists found.");
+  }
+
+  const byId = new Map(collections.map((c) => [c.id, c]));
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const raw of orderedCollectionIds) {
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!id || seen.has(id) || !byId.has(id)) continue;
+    seen.add(id);
+    ordered.push(id);
+  }
+  // Append any missing collections so we never orphan rows.
+  for (const row of collections) {
+    if (!seen.has(row.id)) ordered.push(row.id);
+  }
+
+  for (let sortOrder = 0; sortOrder < ordered.length; sortOrder += 1) {
+    const id = ordered[sortOrder];
+    const row = byId.get(id);
+    if (!row || row.sort_order === sortOrder) continue;
+    const { error } = await supabase
+      .from(COLLECTIONS_TABLE)
+      .update({ sort_order: sortOrder })
+      .eq("id", id)
+      .eq("user_id", userId);
+    if (error) throw new Error(error.message);
+  }
+
+  await touchWatchlistUserState(supabase, userId);
+}
+
 /** Updates `sort_order` for existing rows only — never inserts or deletes watchlist items. */
 export async function reorderWatchlistCollectionItemsOnServer(
   supabase: SupabaseClient,

@@ -200,6 +200,22 @@ export async function patchWatchlistCollectionItemsReorder(
   return res.ok;
 }
 
+/** Tab order — PATCH `/api/watchlist/collections/reorder` with ordered collection ids. */
+export async function patchWatchlistCollectionsReorder(
+  collectionIds: string[],
+): Promise<boolean> {
+  logWatchlistPatchRequest("start", "PATCH /api/watchlist/collections/reorder");
+  const res = await watchlistApiFetch("/api/watchlist/collections/reorder", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ collectionIds }),
+  });
+  logWatchlistPatchRequest("response", "PATCH /api/watchlist/collections/reorder", {
+    ok: res.ok,
+  });
+  return res.ok;
+}
+
 export async function deleteWatchlistCollectionOnClient(
   collectionId: string,
 ): Promise<WatchlistServerSnapshot | null> {

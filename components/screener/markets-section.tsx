@@ -102,21 +102,13 @@ import {
   overlayEquityScreenerRows,
   overlayEquityValueRows,
 } from "@/lib/screener/equity-live-overlay";
-import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import type { CryptoFearGreedIndex } from "@/lib/market/alternative-fear-greed";
 import type { ScreenerIndustryRow } from "@/lib/screener/screener-industries-types";
 import type { ScreenerSectorRow } from "@/lib/screener/screener-sectors-types";
 
-/** Pre / RTH / AH — poll shared Yahoo tip batch; overnight/weekend keep snapshot closes. */
+/** Always on — match iOS Markets (overnight tip corrects stale screener day %). */
 function useEquityScreenerLiveEnabled(): boolean {
-  const [live, setLive] = useState(() => getUsEquityMarketSession(new Date()) !== "closed");
-  useEffect(() => {
-    const tick = () => setLive(getUsEquityMarketSession(new Date()) !== "closed");
-    tick();
-    const id = window.setInterval(tick, 30_000);
-    return () => window.clearInterval(id);
-  }, []);
-  return live;
+  return true;
 }
 
 /** Rows per list on the Stocks → Gainers & Losers sub-tab. */

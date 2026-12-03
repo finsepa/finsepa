@@ -11,6 +11,14 @@ import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session"
 
 /** Align with tip TTL / crypto poll cadence. Active asset pages keep their own intervals. */
 export const EQUITY_LIVE_QUOTES_POLL_MS = 15_000;
+/** Overnight / weekend — cash close is stable; still refresh so Markets leaves stale screener %. */
+export const EQUITY_LIVE_QUOTES_CLOSED_POLL_MS = 60_000;
+
+function equityLiveQuotesPollMs(now: Date = new Date()): number {
+  return getUsEquityMarketSession(now) === "closed"
+    ? EQUITY_LIVE_QUOTES_CLOSED_POLL_MS
+    : EQUITY_LIVE_QUOTES_POLL_MS;
+}
 
 type Snapshot = Record<string, EquityLiveQuote> | null;
 
@@ -67,7 +75,6 @@ function fetchNow(): Promise<void> {
     return Promise.resolve();
   }
   if (!anyActiveSubscriber()) return Promise.resolve();
-  if (getUsEquityMarketSession(new Date()) === "closed") return Promise.resolve();
 
   const url = buildUrl(mergedSymbolsQuery);
   inflight = fetch(url)
@@ -91,7 +98,7 @@ function fetchNow(): Promise<void> {
 function tick() {
   if (typeof document !== "undefined" && document.hidden) return;
   if (!anyActiveSubscriber()) return;
-  if (getUsEquityMarketSession(new Date()) === "closed") return;
+  if (Date.now() - lastFetchedAtMs < equityLiveQuotesPollMs()) return;
   void fetchNow();
 }
 
@@ -171,7 +178,7 @@ export function useInViewport(ref: RefObject<Element | null>, enabled = true): b
 /**
  * Shared tip poller for Markets / watchlist / portfolio.
  * - Merges per-subscriber symbol sets (no global overwrite)
- * - Pauses when tab hidden or US session closed
+ * - Pauses when tab hidden; keeps a slower overnight poll so cash-day % stays fresh
  * - Skips inactive (off-screen) subscribers
  * - Immediate fetch when the tab becomes visible again
  */
