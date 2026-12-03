@@ -13,6 +13,13 @@ const INDEX_TO_YAHOO: Readonly<Record<string, string>> = {
   RUT: "^RUT",
   IXIC: "^IXIC",
   COMP: "^IXIC",
+  // EODHD FTSE key ≠ Yahoo caret symbol.
+  BUK100P: "^FTSE",
+  FTSE: "^FTSE",
+  GDAXI: "^GDAXI",
+  N225: "^N225",
+  FCHI: "^FCHI",
+  HSI: "^HSI",
 };
 
 /** Strip exchange suffix (`AAPL.US` → `AAPL`, `GSPC.INDX` → `GSPC`). */

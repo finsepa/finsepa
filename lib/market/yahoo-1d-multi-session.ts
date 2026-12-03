@@ -8,7 +8,7 @@ import {
 } from "@/lib/market/chart-timestamp-format";
 import type { StockChartPoint } from "@/lib/market/stock-chart-types";
 import {
-  buildStock1DMultiSessionPoints,
+  buildStock1DMultiSessionPointsOrLastCompleted,
   isStock1DMultiSessionShowingCompletedDay,
   resolveStock1DMultiSessionDisplayYmd,
   stock1DMultiSessionWallClockBounds,
@@ -163,7 +163,7 @@ export async function loadStock1DMultiSessionChartPoints(
   if (approach === "tiingo" || tipProvider === "tiingo" || usesTiingoLiveStockSpot(ticker)) {
     // Pass route ticker so feel-test suffix / provider routing stays intact.
     const bars = await fetchYahoo1mPrePostBars(ticker);
-    return buildStock1DMultiSessionPoints(bars, now);
+    return buildStock1DMultiSessionPointsOrLastCompleted(bars, now);
   }
   // Tiingo already returned above; remaining tip providers use Yahoo 1m (or WS path).
   const useYahooBars =
@@ -178,11 +178,11 @@ export async function loadStock1DMultiSessionChartPoints(
   if (!useYahooBars) {
     let bars = await fetchWebsocketMultiSessionBars(dataTicker, now);
     bars = await mergeWsRegularBarsOntoMultiSession(dataTicker, bars, now);
-    return buildStock1DMultiSessionPoints(bars, now);
+    return buildStock1DMultiSessionPointsOrLastCompleted(bars, now);
   }
 
   const bars = await fetchYahoo1mPrePostBars(dataTicker);
-  return buildStock1DMultiSessionPoints(bars, now);
+  return buildStock1DMultiSessionPointsOrLastCompleted(bars, now);
 }
 
 /**
@@ -199,18 +199,18 @@ export async function loadStock1DMultiSessionChartPointsForLiveMinuteAllowlist(
   if (resolveLiveTipProvider(ticker) === "tiingo" || usesTiingoLiveStockSpot(ticker)) {
     const bars = await fetchYahoo1mPrePostBars(ticker);
     if (bars.length >= 2) {
-      const points = buildStock1DMultiSessionPoints(bars, now);
+      const points = buildStock1DMultiSessionPointsOrLastCompleted(bars, now);
       if (points.length >= 2) return points;
     }
   } else {
     const yahoo = await fetchYahoo1mPrePostBars(dataTicker);
     if (yahoo.length >= 2) {
-      const points = buildStock1DMultiSessionPoints(yahoo, now);
+      const points = buildStock1DMultiSessionPointsOrLastCompleted(yahoo, now);
       if (points.length >= 2) return points;
     }
   }
   const eodhd = await fetchEodhd1mMultiSessionBars(dataTicker, now);
-  return buildStock1DMultiSessionPoints(eodhd, now);
+  return buildStock1DMultiSessionPointsOrLastCompleted(eodhd, now);
 }
 
 export { usesStock1DMultiSessionChart } from "@/lib/market/stock-1d-multi-session";

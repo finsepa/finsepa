@@ -11,11 +11,16 @@ describe("yahooSymbolForEquity", () => {
     assert.equal(yahooSymbolForEquity("BRK-B"), "BRK-B");
   });
 
-  it("maps US indices to caret Yahoo symbols", () => {
+  it("maps US + international top-10 indices to caret Yahoo symbols", () => {
     assert.equal(yahooSymbolForEquity("GSPC.INDX"), "^GSPC");
     assert.equal(yahooSymbolForEquity("NDX.INDX"), "^NDX");
     assert.equal(yahooSymbolForEquity("DJI.INDX"), "^DJI");
     assert.equal(yahooSymbolForEquity("VIX.INDX"), "^VIX");
+    assert.equal(yahooSymbolForEquity("BUK100P.INDX"), "^FTSE");
+    assert.equal(yahooSymbolForEquity("GDAXI.INDX"), "^GDAXI");
+    assert.equal(yahooSymbolForEquity("N225.INDX"), "^N225");
+    assert.equal(yahooSymbolForEquity("FCHI.INDX"), "^FCHI");
+    assert.equal(yahooSymbolForEquity("HSI.INDX"), "^HSI");
     assert.equal(yahooSymbolForEquity("^GSPC"), "^GSPC");
   });
 

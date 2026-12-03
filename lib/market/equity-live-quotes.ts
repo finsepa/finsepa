@@ -7,7 +7,11 @@ import { isTiingoUpstreamEnabled } from "@/lib/market/provider-runtime-controls"
 import { fetchTiingoSnapshotQuotes } from "@/lib/market/tiingo-http";
 import { tiingoMetricsRecordKillSwitchSkip } from "@/lib/market/tiingo-metrics";
 import { logTiingoHttpEvent } from "@/lib/market/tiingo-structured-log";
-import { yahooLiveIndicesWildcardEnabled, yahooLiveIndexTickers } from "@/lib/market/yahoo-live-indices";
+import {
+  usesYahooLiveIndexSpot,
+  yahooLiveIndicesWildcardEnabled,
+  yahooLiveIndexTickers,
+} from "@/lib/market/yahoo-live-indices";
 import {
   yahooLiveStocksWildcardEnabled,
   yahooLiveStockTickers,
@@ -67,6 +71,7 @@ export function equityLiveQuoteBatchSymbols(extraSymbols?: readonly string[]): s
 /**
  * Shared tip quotes for screener/mobile.
  * When `LIVE_TIP_PROVIDER=tiingo`, uses one Tiingo 24x5 batch (≤80) and fills the tip cache.
+ * Allowlisted cash indices ({@link usesYahooLiveIndexSpot}) still tip via Yahoo — Tiingo has no `.INDX`.
  * Otherwise keeps per-symbol tip providers (Yahoo/Massive) with sharedLiveCache.
  */
 export async function getEquityLiveQuotesBatch(extraSymbols?: readonly string[]): Promise<{
@@ -77,7 +82,23 @@ export async function getEquityLiveQuotesBatch(extraSymbols?: readonly string[])
   const quotes: Record<string, EquityLiveQuote> = {};
   const provider = resolveLiveTipProvider();
 
-  if (provider === "tiingo") {
+  const fillFromTip = async (syms: readonly string[]) => {
+    await Promise.all(
+      syms.map(async (sym) => {
+        const tip = await getLiveEquityTip(sym);
+        if (!tip) return;
+        quotes[sym] = {
+          price: tip.price,
+          previousClose: tip.previousClose,
+          source: tip.source,
+          stale: tip.stale,
+          quotedAtSec: tip.quotedAtSec,
+        };
+      }),
+    );
+  };
+
+  const fillFromTiingoBatch = async (syms: readonly string[]) => {
     if (!(await isTiingoUpstreamEnabled())) {
       tiingoMetricsRecordKillSwitchSkip();
       logTiingoHttpEvent({
@@ -90,12 +111,12 @@ export async function getEquityLiveQuotesBatch(extraSymbols?: readonly string[])
         latencyMs: null,
         bytes: null,
         symbol: null,
-        tickerCount: symbols.length,
+        tickerCount: syms.length,
         killSwitch: true,
       });
-      return { quotes, asOfSec: Math.floor(Date.now() / 1000) };
+      return;
     }
-    const map = await fetchTiingoSnapshotQuotes(symbols);
+    const map = await fetchTiingoSnapshotQuotes(syms);
     for (const [sym, q] of map) {
       quotes[sym] = {
         price: q.price,
@@ -105,22 +126,24 @@ export async function getEquityLiveQuotesBatch(extraSymbols?: readonly string[])
         quotedAtSec: q.quotedAtSec,
       };
     }
+  };
+
+  if (provider === "tiingo") {
+    await fillFromTiingoBatch(symbols);
+    // Unmapped cash indices are absent from Tiingo — fill via Yahoo tip path.
+    await fillFromTip(symbols.filter((s) => usesYahooLiveIndexSpot(s) && quotes[s] == null));
     return { quotes, asOfSec: Math.floor(Date.now() / 1000) };
   }
 
-  await Promise.all(
-    symbols.map(async (sym) => {
-      const tip = await getLiveEquityTip(sym);
-      if (!tip) return;
-      quotes[sym] = {
-        price: tip.price,
-        previousClose: tip.previousClose,
-        source: tip.source,
-        stale: tip.stale,
-        quotedAtSec: tip.quotedAtSec,
-      };
-    }),
-  );
+  await fillFromTip(symbols);
+
+  // Overnight: Yahoo tip path used to return nothing when session===closed, so Markets
+  // kept a stale screener %. Prefer Tiingo cash close + prior for any still-missing symbols.
+  const missing = symbols.filter((s) => quotes[s] == null && !usesYahooLiveIndexSpot(s));
+  if (missing.length) {
+    await fillFromTiingoBatch(missing);
+  }
+
   return { quotes, asOfSec: Math.floor(Date.now() / 1000) };
 }
 

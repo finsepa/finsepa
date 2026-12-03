@@ -76,10 +76,19 @@ export const YAHOO_LIVE_TOP20_STOCKS = YAHOO_LIVE_TOP50_STOCKS.slice(0, 20);
 
 export type YahooLiveTop50Ticker = (typeof YAHOO_LIVE_TOP50_STOCKS)[number];
 
-/** Four equity index cards (S&P / Nasdaq / Dow / Russell→IWM). VIX stays on EODHD. */
+/**
+ * Default Yahoo live indices — same 10 benchmarks as screener / search (`INDEX_TOP10`).
+ * Cash indices + Russell proxy (IWM). Override with `YAHOO_LIVE_INDICES`.
+ */
 export const YAHOO_LIVE_CARD_INDICES = [
   "GSPC.INDX",
   "NDX.INDX",
   "DJI.INDX",
   "IWM.US",
+  "VIX.INDX",
+  "BUK100P.INDX",
+  "GDAXI.INDX",
+  "N225.INDX",
+  "FCHI.INDX",
+  "HSI.INDX",
 ] as const;

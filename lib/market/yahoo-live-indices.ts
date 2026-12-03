@@ -1,7 +1,8 @@
 /**
  * Indices that use Yahoo for live tip / 1D on asset pages + screener tip batch.
  * Env: `YAHOO_LIVE_INDICES=GSPC.INDX,NDX.INDX` or `*`.
- * Empty string disables. Unset → four equity index cards (S&P / Nasdaq / Dow / Russell IWM).
+ * Empty string disables. Unset → screener top-10 benchmarks ({@link YAHOO_LIVE_CARD_INDICES}).
+ * Independent of `LIVE_TIP_PROVIDER` (stocks may be Tiingo while indices stay Yahoo).
  */
 
 import { YAHOO_LIVE_CARD_INDICES } from "@/lib/market/yahoo-live-top-stocks";

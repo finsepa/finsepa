@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { usSessionWallClockUnix } from "./chart-timestamp-format.ts";
 import {
+  buildStock1DMultiSessionPointsOrLastCompleted,
   forwardFillStock1DMultiSessionMinutes,
   STOCK_1D_MULTI_SESSION_BAR_INTERVAL_SEC,
 } from "./stock-1d-multi-session.ts";
@@ -36,6 +37,23 @@ test("forward-fills empty minutes with last price (flat step, hoverable)", () =>
     assert.equal(filled[i]!.time - filled[i - 1]!.time, STOCK_1D_MULTI_SESSION_BAR_INTERVAL_SEC);
   }
   assert.ok(filled.every((p) => p.sessionPhase === "pre"));
+});
+
+test("pre-market with only prior-day bars falls back to completed session day", () => {
+  // Tue Dec 2 2026 07:00 ET = pre-market; bars only from Mon Dec 1 RTH.
+  const preNow = new Date("2026-12-02T12:00:00.000Z");
+  const open = usSessionWallClockUnix(YMD, 9, 30, TZ);
+  const mid = usSessionWallClockUnix(YMD, 12, 0, TZ);
+  const close = usSessionWallClockUnix(YMD, 16, 0, TZ);
+  const bars = [
+    { time: open, value: 7300 },
+    { time: mid, value: 7350 },
+    { time: close, value: 7400 },
+  ];
+  const pts = buildStock1DMultiSessionPointsOrLastCompleted(bars, preNow);
+  assert.ok(pts.length >= 2);
+  assert.ok(pts.some((p) => p.sessionPhase === "regular"));
+  assert.equal(pts.at(-1)?.value, 7400);
 });
 
 test("extends last print through throughSec for trailing quiet minutes", () => {

@@ -17,7 +17,6 @@ import {
   lastCompletedUsRegularSessionYmd,
   usEquityTodayRegularSessionComplete,
 } from "@/lib/market/us-equity-market-session";
-import { usesYahooLiveIndexSpot } from "@/lib/market/yahoo-live-indices";
 import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
 
 /** Forming RTH/AH axis can include midnight; pre + completed days start at pre (4a). */
@@ -202,6 +201,8 @@ export function usesStock1DMultiSessionChart(ticker: string): boolean {
     return true;
   }
   // `LIVE_TIP_PROVIDER` only swaps vendor; Yahoo/Massive/Tiingo allowlists still gate surfaces.
+  // Cash indices (`.INDX`) are excluded — no real pre/AH tape; index pages stay RTH-only.
+  if (/\.INDX$/i.test(underlying) || /\.INDX$/i.test(ticker)) return false;
   if (
     usesYahooLiveStockSpot(ticker) ||
     usesMassiveLiveStockSpot(ticker) ||
@@ -209,8 +210,9 @@ export function usesStock1DMultiSessionChart(ticker: string): boolean {
   ) {
     return true;
   }
-  // Indices / IWM proxy when YAHOO_LIVE_INDICES (or stock `*`) is on.
-  return usesYahooLiveIndexSpot(underlying) || usesYahooLiveIndexSpot(ticker);
+  // IWM (Russell proxy on index cards) may still multi-session via stock/Tiingo gates above —
+  // do not treat YAHOO_LIVE_INDICES as multi-session for cash indices.
+  return false;
 }
 
 /**
@@ -299,6 +301,25 @@ export function forwardFillStock1DMultiSessionMinutes(
     });
   }
   return out;
+}
+
+/**
+ * When pre-market (or overnight closed) has no prints yet for the display day — common for cash
+ * indices with no Yahoo pre/AH — rebuild as the last completed session day so 1D is not empty.
+ */
+export function buildStock1DMultiSessionPointsOrLastCompleted(
+  bars: readonly Stock1DMultiSessionBar[],
+  now: Date,
+): StockChartPoint[] {
+  const points = buildStock1DMultiSessionPoints(bars, now);
+  if (points.length >= 2) return points;
+  if (isStock1DMultiSessionShowingCompletedDay(now)) return points;
+  const wall = getUsEquityMarketSession(now);
+  if (wall !== "pre" && wall !== "closed") return points;
+  const completedYmd = lastCompletedUsRegularSessionYmd(now, STOCK_DISPLAY_TZ);
+  // After 8 PM ET on that session day → completed-day path (full pre + RTH + AH window).
+  const syntheticSec = usSessionWallClockUnix(completedYmd, 20, 5, STOCK_DISPLAY_TZ);
+  return buildStock1DMultiSessionPoints(bars, new Date(syntheticSec * 1000));
 }
 
 /**

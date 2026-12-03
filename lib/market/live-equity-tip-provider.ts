@@ -10,16 +10,19 @@ import {
   isTiingoUpstreamEnabled,
   isYahooUpstreamEnabled,
 } from "@/lib/market/provider-runtime-controls";
+import { indexDisablesUsSessionFilters } from "@/lib/market/index-page-shared";
 import { resolveStockDataTicker, stockFeelTestApproach } from "@/lib/market/stock-feel-test-aliases";
 import {
   resolveLiveTipProvider,
   type LiveTipProvider,
 } from "@/lib/market/live-tip-provider";
+import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
 import { fetchTiingo1mBars } from "@/lib/market/tiingo-http";
 import { fetchTiingoUsStockLiveQuote } from "@/lib/market/tiingo-us-stock-snapshot";
 import { tiingoMetricsRecordKillSwitchSkip } from "@/lib/market/tiingo-metrics";
 import { logTiingoHttpEvent } from "@/lib/market/tiingo-structured-log";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
+import { usesYahooLiveIndexSpot } from "@/lib/market/yahoo-live-indices";
 import { yahooSymbolForEquity } from "@/lib/market/yahoo-equity-symbol";
 import {
   fetchYahooChartExtendedHoursQuote,
@@ -125,24 +128,36 @@ async function fetchYahoo1mPrePostBarsUncached(yahooSymbol: string): Promise<Liv
 }
 
 /**
- * Live tip for an equity / ETF. Uses shared TTL cache.
- * Outside pre/RTH/AH, returns null (snapshot / EODHD own overnight) unless feel-test.
- * When provider is `tiingo`, does **not** fall through to Yahoo (unauthorized for prod tip).
+ * Live tip for an equity / ETF / allowlisted cash index. Uses shared TTL cache.
+ * Outside pre/RTH/AH, returns null (snapshot / EODHD own overnight) unless feel-test
+ * or a non-US index (`indexDisablesUsSessionFilters`).
+ * When provider is `tiingo`, stocks do **not** fall through to Yahoo — except
+ * {@link usesYahooLiveIndexSpot} symbols, which always tip via Yahoo (Tiingo has no `.INDX`).
  */
 export async function getLiveEquityTip(finsepaSymbol: string): Promise<LiveEquityTip | null> {
   const route = finsepaSymbol.trim().toUpperCase();
   if (!route) return null;
   const dataTicker = resolveStockDataTicker(route);
-  const provider = resolveLiveTipProvider(route);
+  const indexYahooAllowlisted =
+    usesYahooLiveIndexSpot(dataTicker) || usesYahooLiveIndexSpot(route);
+  // Cash `.INDX` has no Tiingo map — force Yahoo. ETF proxies (IWM) stay on tip provider.
+  const forceYahooIndex =
+    indexYahooAllowlisted && tiingoSymbolForEquity(dataTicker) == null;
+  const provider: LiveTipProvider = forceYahooIndex ? "yahoo" : resolveLiveTipProvider(route);
   const yahooSym = yahooSymbolForEquity(dataTicker);
   if (!yahooSym && provider === "yahoo") return null;
 
   const feelTest = stockFeelTestApproach(route) != null;
   const session = getUsEquityMarketSession(new Date());
-  if (!feelTest && session === "closed") {
+  // Non-US indices: ignore US session gate. US cash indices: RTH only (no pre/AH tip).
+  const nonUsIndex = forceYahooIndex && indexDisablesUsSessionFilters(dataTicker);
+  const usCashIndexRthOnly = forceYahooIndex && !nonUsIndex;
+  if (!feelTest && usCashIndexRthOnly && session !== "regular") {
     yahooMetricsRecordSkippedClosedSession();
     return null;
   }
+  // Stocks/ETFs: allow overnight tips (cash close + prior). Markets was empty on
+  // `GET /api/equities/live-quotes` after the close and kept a stale screener %.
 
   const cacheKey = `live-tip|${provider}|${dataTicker}|${yahooSym ?? ""}`;
   return sharedLiveCacheGet(
@@ -223,13 +238,18 @@ export async function getLiveEquityExtendedHoursQuote(
 
 /**
  * 1m includePrePost bars for multi-session / live 1D — shared ~30s cache.
- * Tiingo provider / feel-test uses Tiingo 1m; otherwise Yahoo.
+ * Tiingo provider / feel-test uses Tiingo 1m; allowlisted cash indices stay on Yahoo
+ * (Tiingo has no `.INDX` map).
  */
 export async function getLiveEquity1dBars(finsepaSymbol: string): Promise<LiveEquity1dBar[]> {
   const route = finsepaSymbol.trim().toUpperCase();
   const dataTicker = resolveStockDataTicker(route);
+  const forceYahooIndex =
+    (usesYahooLiveIndexSpot(dataTicker) || usesYahooLiveIndexSpot(route)) &&
+    tiingoSymbolForEquity(dataTicker) == null;
   const useTiingo =
-    stockFeelTestApproach(route) === "tiingo" || resolveLiveTipProvider(route) === "tiingo";
+    !forceYahooIndex &&
+    (stockFeelTestApproach(route) === "tiingo" || resolveLiveTipProvider(route) === "tiingo");
 
   if (useTiingo) {
     return sharedLiveCacheGet(

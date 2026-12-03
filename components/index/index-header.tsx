@@ -18,6 +18,8 @@ type Props = {
   periodLabel: string;
   periodLabelOverride?: string | null;
   chartRangeLabel?: string;
+  /** Grey label after inline move (e.g. `Pre-market`, `Market open`) — mirrors stocks. */
+  movementRangeBadge?: string | null;
   price: number | null;
   changePct: number | null;
   changeAbs: number | null;
@@ -52,6 +54,7 @@ export function IndexHeader({
   periodLabel,
   periodLabelOverride = null,
   chartRangeLabel,
+  movementRangeBadge = null,
   price,
   changePct,
   changeAbs,
@@ -166,6 +169,11 @@ export function IndexHeader({
                 : `${formatAbsChange(anim.abs)} (${formatSignedPercent2dp(anim.pct!)})`}
             </span>
             <span className={periodLabelClass}>{desktopPeriodLabel}</span>
+            {movementRangeBadge && !hasSelectionSecondary ? (
+              <span className={periodLabelClass} suppressHydrationWarning>
+                {movementRangeBadge}
+              </span>
+            ) : null}
             {chartRangeLabel ? <span className={periodLabelClass}>{chartRangeLabel}</span> : null}
           </div>
           {!chartEmpty && priceTimestampLabel ? (

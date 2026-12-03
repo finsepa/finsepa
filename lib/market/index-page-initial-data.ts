@@ -97,7 +97,7 @@ const getIndexChartPointsCached = unstable_cache(
       disableUsSessionFilters: noUsRth === "1",
     });
   },
-  ["index-stock-pipeline-v1"],
+  ["index-stock-pipeline-v2-multi-session"],
   { revalidate: REVALIDATE_HOT },
 );
 

@@ -47,6 +47,7 @@ import {
 } from "@/lib/market/tiingo-intraday-charts";
 import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
 import { usesTiingoLiveStockSpot } from "@/lib/market/tiingo-live-tickers";
+import { usesYahooLiveIndexSpot } from "@/lib/market/yahoo-live-indices";
 import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
 import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import { loadStock1DLiveWsMinuteChartPoints } from "@/lib/market/stock-1d-ws-minute-chart";
@@ -1815,9 +1816,12 @@ export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpot
   const tipProvider = resolveLiveTipProvider(ticker);
   const tipTiingoMapped =
     tipProvider === "tiingo" && Boolean(tiingoSymbolForEquity(dataTicker));
+  const tipYahooIndex =
+    usesYahooLiveIndexSpot(ticker) || usesYahooLiveIndexSpot(dataTicker);
   let staleTipFallback: Awaited<ReturnType<typeof getLiveEquityTip>> = null;
   if (
     tipTiingoMapped ||
+    tipYahooIndex ||
     usesMassiveLiveStockSpot(ticker) ||
     usesYahooLiveStockSpot(ticker) ||
     usesTiingoLiveStockSpot(ticker)
@@ -1829,7 +1833,8 @@ export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpot
         tip.source === "massive" || tip.source === "tiingo"
           ? tip.previousClose ?? base.previousClose
           : base.previousClose ?? tip.previousClose;
-      if (getUsEquityMarketSession(now) === "regular" && !tipTiingoMapped) {
+      // Don't write cash-index tips into the equity WS minute store.
+      if (getUsEquityMarketSession(now) === "regular" && !tipTiingoMapped && !tipYahooIndex) {
         recordStockSessionMinuteBar(dataTicker, tip.price, now);
       }
       return {
