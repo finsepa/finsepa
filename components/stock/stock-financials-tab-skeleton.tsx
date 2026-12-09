@@ -20,7 +20,7 @@ const incomeDataRowClass = "min-h-[60px]";
 const incomeRowDividerClass = "border-b border-stroke";
 
 const stickyLabelCellClass =
-  "sticky left-0 z-20 flex min-h-full min-w-0 items-center self-stretch border-r border-table-row-stroke bg-surface pr-4 shadow-[1px_0_0_0_var(--fs-table-row-stroke)] pl-3";
+  "sticky left-0 z-20 flex min-h-full min-w-0 items-center self-stretch border-r border-table-row-stroke bg-surface pr-4 shadow-[1px_0_0_0_var(--fs-table-row-stroke)] max-md:pl-7 md:pl-5";
 
 const headerValueCellClass = "flex min-h-full min-w-0 items-center justify-end self-stretch bg-surface";
 

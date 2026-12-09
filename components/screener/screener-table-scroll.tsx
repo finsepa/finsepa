@@ -52,13 +52,16 @@ export const SCREENER_TABLE_DATA_ROW_CLASS = cn(
 export const SCREENER_TABLE_ROW_HOVER_PAD_CLASS = "max-md:px-4 md:px-2";
 
 /**
- * End-only row pad for wide sticky tables — start inset lives on the scrollport
- * ({@link SCREENER_TABLE_SCROLL_PAD_START_CLASS}) so sticky `left-0` stays inset without
- * a surface box-shadow gutter (which ghosted under rounded hover corners).
+ * End-only row pad for wide sticky tables — start inset lives on the sticky label cell
+ * (not the scrollport). Scrollport start padding lets year columns paint beside sticky
+ * labels while scrolled.
  */
 export const SCREENER_TABLE_ROW_HOVER_PAD_END_CLASS = "max-md:pr-4 md:pr-2";
 
-/** Scrollport start inset matching {@link SCREENER_TABLE_ROW_HOVER_PAD_CLASS}. */
+/**
+ * @deprecated Prefer start pad on sticky label cells. Kept for non-sticky scroll tables.
+ * Scrollport start inset matching {@link SCREENER_TABLE_ROW_HOVER_PAD_CLASS}.
+ */
 export const SCREENER_TABLE_SCROLL_PAD_START_CLASS = "max-md:pl-4 md:pl-2";
 
 /**
@@ -235,7 +238,7 @@ function FinancialsViewportScrollFrame({
         className={cn(
           "w-full min-w-0 overflow-auto overscroll-contain rounded-2xl [-webkit-overflow-scrolling:touch]",
           FINANCIALS_TABLE_VIEWPORT_SCROLLBAR_CLASS,
-          SCREENER_TABLE_SCROLL_PAD_START_CLASS,
+          // No start pad — sticky label cells own the inset (avoids year bleed beside labels).
           // Trailing fade only — leading edge uses the sticky label column rule.
           canScrollX &&
             "scroll-fade-effect-x-end [--mask-width:2.5rem] [--scroll-buffer:1.5rem]",
@@ -452,7 +455,7 @@ export function ScreenerTableScroll({
             "w-full min-w-0 overflow-x-auto overflow-y-hidden overscroll-x-contain rounded-2xl [-webkit-overflow-scrolling:touch]",
             "[scrollbar-width:thin] [scrollbar-color:#A1A1AA_transparent]",
             "max-md:[-ms-overflow-style:none] max-md:[scrollbar-width:none]",
-            SCREENER_TABLE_SCROLL_PAD_START_CLASS,
+            // No start pad — sticky label cells own the inset (avoids year bleed beside labels).
             embeddedInMobileCard && "max-md:rounded-none",
             // Trailing fade only — leading edge uses the sticky label column rule.
             canScrollX &&

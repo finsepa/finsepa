@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  mergePortfolioQuoteSessionPrices,
   portfolioQuoteSessionIsFresh,
   portfolioSliceHasSessionMarks,
   type PortfolioQuoteSessionPayload,
@@ -27,5 +28,21 @@ describe("portfolioSliceHasSessionMarks", () => {
     assert.equal(portfolioSliceHasSessionMarks(slice, { AAPL: 1, MSFT: 2 }), true);
     assert.equal(portfolioSliceHasSessionMarks(slice, { AAPL: 1 }), false);
     assert.equal(portfolioSliceHasSessionMarks({ p1: [] }, {}), true);
+  });
+});
+
+describe("mergePortfolioQuoteSessionPrices", () => {
+  it("updates hits, drops misses for quoted symbols, keeps others", () => {
+    const prev = { AAPL: 100, GOOGL: 167.47, MSFT: 400 };
+    const next = mergePortfolioQuoteSessionPrices(prev, ["AAPL", "GOOGL"], {
+      AAPL: 190,
+    });
+    assert.deepEqual(next, { AAPL: 190, MSFT: 400 });
+  });
+
+  it("handles empty prev", () => {
+    assert.deepEqual(mergePortfolioQuoteSessionPrices(null, ["AAPL"], { AAPL: 10 }), {
+      AAPL: 10,
+    });
   });
 });

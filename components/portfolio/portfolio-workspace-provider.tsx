@@ -143,6 +143,7 @@ import {
   portfolioQuoteSessionIsFresh,
   portfolioSliceHasSessionMarks,
   PORTFOLIO_QUOTE_SESSION_TTL_MS,
+  mergePortfolioQuoteSessionPrices,
   readPortfolioQuoteSession,
   writePortfolioQuoteSession,
 } from "@/lib/portfolio/portfolio-quote-session";
@@ -701,8 +702,11 @@ export function PortfolioWorkspaceProvider({
   const prevQuotedSelectionRef = useRef<string | null | undefined>(undefined);
   /** In-flight quote key — collapses Strict Mode / local+cloud double hydrate into one POST. */
   const quotesInFlightKeyRef = useRef<string | null>(null);
-  /** v2: only true live marks are stored (v1 could cache fill prices when quotes missed). */
-  const quoteSessionKey = useMemo(() => `finsepa.portfolio.quotedLedger.v2.${userId}`, [userId]);
+  /**
+   * v3: drop missed symbols on refresh (v2 merged forever — a one-off miss left GOOGL etc.
+   * frozen while other tickers kept the session "fresh"). v1 could cache fill prices.
+   */
+  const quoteSessionKey = useMemo(() => `finsepa.portfolio.quotedLedger.v3.${userId}`, [userId]);
   /** True after {@link applyWorkspaceState} skipped live quotes on a read-mostly route; cleared when catch-up runs. */
   const [deferredQuotesPending, setDeferredQuotesPending] = useState(false);
   const pathname = usePathname() ?? "";
@@ -800,11 +804,17 @@ export function PortfolioWorkspaceProvider({
             quotedLedgerFingerprintRef.current = opts.recordQuotedLedger;
             // Only persist true live marks — never fill/provisional prices as session "quotes"
             // (that understates NW vs the chart, which marks every symbol from EOD).
+            // Drop symbols requested this pass but missed so a stale print cannot stick forever.
             const prevSession = readPortfolioQuoteSession(quoteSessionKey);
+            const quotedSymbols = symbolsKey ? symbolsKey.split(",") : [];
             writePortfolioQuoteSession(quoteSessionKey, {
               ledger: opts.recordQuotedLedger,
               at: Date.now(),
-              prices: { ...(prevSession?.prices ?? {}), ...livePrices },
+              prices: mergePortfolioQuoteSessionPrices(
+                prevSession?.prices,
+                quotedSymbols,
+                livePrices,
+              ),
             });
           }
         } finally {
@@ -864,29 +874,31 @@ export function PortfolioWorkspaceProvider({
         paintSessionMarks();
         prevQuotedSelectionRef.current = scope.selectedPortfolioId;
 
-        if (portfolioQuoteSessionIsFresh(session, ledgerFingerprint)) {
+        const fresh = portfolioQuoteSessionIsFresh(session, ledgerFingerprint);
+        const sliceComplete = portfolioSliceHasSessionMarks(
+          topbarSlice,
+          session?.prices ?? {},
+        );
+        // Fresh + complete: keep session paint. Fresh but missing a symbol (dropped after a
+        // quote miss) or stale TTL: fetch so one ticker cannot stay blank/frozen forever.
+        if (fresh && sliceComplete) {
           quotedLedgerFingerprintRef.current = ledgerFingerprint;
           return;
         }
 
-        // Cold: no marks for the selected slice — one fetch so $ isn't fill-price forever.
-        if (!portfolioSliceHasSessionMarks(topbarSlice, session?.prices ?? {})) {
-          quotedLedgerFingerprintRef.current = ledgerFingerprint;
-          runHoldingsQuoteRefresh(topbarSlice, {
-            recordQuotedLedger: ledgerFingerprint,
-            keepReady: true,
-          });
-        }
-        // Stale marks: keep painting them; TTL / Portfolio / switch will refresh.
+        quotedLedgerFingerprintRef.current = ledgerFingerprint;
+        runHoldingsQuoteRefresh(topbarSlice, {
+          recordQuotedLedger: ledgerFingerprint,
+          keepReady: true,
+        });
         return;
       }
 
       setDeferredQuotesPending(false);
 
-      // Instant paint from last session marks (even if TTL stale), then always refresh live
-      // marks on Portfolio — do not skip when session is "fresh" (stale/partial session was
-      // leaving Value/top-bar ~$12k below the chart, which marks from EOD independently).
-      paintSessionMarks();
+      // Portfolio / home: always fetch live marks. Do **not** paint session first — a symbol
+      // missed by a later batch stayed frozen in session (e.g. GOOGL at an old print) while
+      // the stock page showed the real tip. Fill prices show briefly until quotes return.
       quotedLedgerFingerprintRef.current = ledgerFingerprint;
       runHoldingsQuoteRefresh(rebuilt, {
         recordQuotedLedger: ledgerFingerprint,
@@ -922,6 +934,9 @@ export function PortfolioWorkspaceProvider({
       if (appliedLedgerFingerprintRef.current !== ledgerFingerprint) {
         appliedLedgerFingerprintRef.current = ledgerFingerprint;
         setTransactionsByPortfolioId(saved.transactionsByPortfolioId);
+        // Rebuild uses fill prices as provisional marks — don't treat them as live until
+        // quote refresh finishes (otherwise Value / Trading profit flash fill-era %).
+        setHoldingsLiveMarked(false);
         setHoldingsByPortfolioId(rebuilt);
       }
 
@@ -2325,10 +2340,9 @@ export function PortfolioWorkspaceProvider({
 
       setPortfolioTransactions(portfolioId, transactions);
       const rebuilt = replayTradeTransactionsToHoldings(transactions);
-      const quoted = await refreshHoldingMarketPrices(rebuilt, data.brokerMarks, {
-        // Connected portfolios: brokerage marks are the sync source of truth for MV.
-        preferFallback: Boolean(data.brokerMarks && Object.keys(data.brokerMarks).length > 0),
-      });
+      // Live EODHD/Tiingo marks win; broker marks only fill gaps (delayed/stale SnapTrade
+      // prints were understating open P&L vs the stock page).
+      const quoted = await refreshHoldingMarketPrices(rebuilt, data.brokerMarks);
       setPortfolioHoldings(portfolioId, quoted);
 
       setPortfolios((prev) =>

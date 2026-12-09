@@ -27,12 +27,10 @@ import {
   SCREENER_TABLE_ROUNDED_HEADER_CLASS,
   SCREENER_TABLE_ROW_HOVER_PAD_END_CLASS,
   SCREENER_TABLE_ROW_HOVER_SURFACE_CLASS,
-  SCREENER_TABLE_SCROLL_PAD_START_CLASS,
   SCREENER_TABLE_STICKY_LABEL_RULE_CLASS,
   SCREENER_TABLE_STROKE_INSET_CLASS,
   ScreenerTableScroll,
   TABLE_END_ALIGNED_PAD_CLASS,
-  TABLE_START_ALIGNED_PAD_CLASS,
 } from "@/components/screener/screener-table-scroll";
 import {
   EARNINGS_FORECAST_BADGE_CLASS,
@@ -46,7 +44,8 @@ const H_SCROLL_CLASS = cn(
   "overflow-x-auto overflow-y-hidden overscroll-x-contain [-webkit-overflow-scrolling:touch]",
   "[scrollbar-width:thin] [scrollbar-color:#A1A1AA_transparent]",
   "max-md:[-ms-overflow-style:none] max-md:[scrollbar-width:none]",
-  SCREENER_TABLE_SCROLL_PAD_START_CLASS,
+  // No start pad on the scrollport — padding here lets year columns paint beside sticky
+  // labels (WebKit). Inset lives on the sticky label cells instead.
 );
 
 /**
@@ -163,17 +162,22 @@ const headerPeriodEndClass = cn(
   TABLE_END_ALIGNED_PAD_CLASS,
 );
 
-/** Sticky label column — stays put on horizontal scroll inside the financials scroller.
- * Start inset comes from the scrollport pad; left radius matches the row hover wash.
+/**
+ * Sticky label column — stays put on horizontal scroll inside the financials scroller.
+ * Start inset is on the cell (not the scrollport) so year values cannot peek to the left
+ * of the label while scrolled to the latest columns.
+ * = scrollport pad (16/8) + label pad (12).
  */
+const stickyLabelStartPadClass = "max-md:pl-7 md:pl-5";
+
 const stickyLabelHeadClass = cn(
   "sticky left-0 z-40 flex min-h-full min-w-0 items-center self-stretch bg-surface pr-4 text-left font-['Inter'] text-[14px] font-medium leading-5 text-fg-muted",
-  TABLE_START_ALIGNED_PAD_CLASS,
+  stickyLabelStartPadClass,
 );
 
 const stickyLabelBodyClass = cn(
   "sticky left-0 z-20 flex min-h-full min-w-0 items-center self-stretch bg-surface pr-4 text-left md:rounded-l-[10px] group-hover/row:bg-table-row-hover",
-  TABLE_START_ALIGNED_PAD_CLASS,
+  stickyLabelStartPadClass,
 );
 
 /** Vertical rule between sticky labels and year columns — Financials only. */
@@ -488,8 +492,9 @@ export function StockIncomeStatementTable({
           SCREENER_TABLE_HEADER_STICKY_CLASS,
           SCREENER_TABLE_ROUNDED_HEADER_CLASS,
           SCREENER_TABLE_HEADER_STROKE_HOVER_CLASS,
-          // Clip header fill to the card radius (sticky escapes the outer card’s overflow-clip).
-          "overflow-hidden border-b-0 md:border-b-0",
+          // Prefer overflow-clip (not hidden) so we don't create a nested scrollport that
+          // fights sticky left labels while still rounding the header fill.
+          "overflow-clip border-b-0 md:border-b-0",
         )}
       >
         <div

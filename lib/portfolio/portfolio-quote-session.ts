@@ -12,6 +12,33 @@ export type PortfolioQuoteSessionPayload = {
   prices: Record<string, number>;
 };
 
+/**
+ * Merge a live quote pass into the session map.
+ *
+ * Hits update; symbols that were requested but missed are **dropped** so a one-off
+ * failure cannot freeze an old print forever (e.g. GOOGL stuck at a 2024/25 level
+ * while other tickers keep refreshing and bumping session TTL).
+ * Symbols outside `quotedSymbols` are left untouched (partial / selected-slice refreshes).
+ */
+export function mergePortfolioQuoteSessionPrices(
+  prev: Record<string, number> | null | undefined,
+  quotedSymbols: readonly string[],
+  livePrices: Record<string, number>,
+): Record<string, number> {
+  const next: Record<string, number> = { ...(prev ?? {}) };
+  for (const raw of quotedSymbols) {
+    const sym = raw.trim().toUpperCase();
+    if (!sym) continue;
+    const live = livePrices[sym];
+    if (typeof live === "number" && Number.isFinite(live) && live > 0) {
+      next[sym] = live;
+    } else {
+      delete next[sym];
+    }
+  }
+  return next;
+}
+
 export function readPortfolioQuoteSession(key: string): PortfolioQuoteSessionPayload | null {
   if (typeof sessionStorage === "undefined") return null;
   try {

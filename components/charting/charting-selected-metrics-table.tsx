@@ -27,7 +27,6 @@ import {
   SCREENER_TABLE_STICKY_LABEL_RULE_CLASS,
   SCREENER_TABLE_STROKE_INSET_CLASS,
   TABLE_END_ALIGNED_PAD_CLASS,
-  TABLE_START_ALIGNED_PAD_CLASS,
   ScreenerTableScroll,
 } from "@/components/screener/screener-table-scroll";
 import { AppCheckbox } from "@/components/ui/app-checkbox";
@@ -46,11 +45,16 @@ type Props = {
   className?: string;
 };
 
-/** Sticky label — same hover wash as {@link StockIncomeStatementTable}. */
+/**
+ * Sticky label — same hover wash as {@link StockIncomeStatementTable}.
+ * Start inset on the cell (not scrollport) so period values cannot peek left of the label.
+ */
+const stickyLabelStartPadClass = "max-md:pl-7 md:pl-5";
+
 const stickyLabelBodyClass = cn(
   "sticky left-0 z-20 flex min-h-full min-w-0 items-center self-stretch bg-surface pr-4 text-left md:rounded-l-[10px] group-hover/row:bg-table-row-hover",
   SCREENER_TABLE_STICKY_LABEL_RULE_CLASS,
-  TABLE_START_ALIGNED_PAD_CLASS,
+  stickyLabelStartPadClass,
 );
 
 /**
@@ -101,7 +105,7 @@ export function ChartingSelectedMetricsTable({
                 className={cn(
                   "sticky left-0 z-40 flex min-h-full min-w-0 items-center self-stretch bg-surface pr-4 text-left font-['Inter'] text-[14px] font-medium leading-5 text-fg-muted",
                   SCREENER_TABLE_STICKY_LABEL_RULE_CLASS,
-                  TABLE_START_ALIGNED_PAD_CLASS,
+                  stickyLabelStartPadClass,
                 )}
               >
                 Selected

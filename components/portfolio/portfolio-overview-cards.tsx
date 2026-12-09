@@ -244,7 +244,23 @@ function PortfolioOverviewCardsInner({
     [transactions],
   );
 
-  const { applySymbolMarketPrices } = usePortfolioWorkspace();
+  const { applySymbolMarketPrices, holdingsLiveMarked } = usePortfolioWorkspace();
+
+  /**
+   * Fill / provisional marks understate (or distort) lifetime %. Hold last live metrics
+   * across requotes; skeleton only before the first live mark pass (same idea as /home).
+   */
+  const marksReady = holdingsLiveMarked || holdings.length === 0;
+  const lastLiveMetricsRef = useRef<{
+    netWorth: number;
+    invested: number;
+    tradingProfitUsd: number;
+    tradingProfitPct: number | null;
+    realizedLifetimeUsd: number;
+    unrealizedLifetimeUsd: number;
+    timeWeightedReturnPct: number | null;
+    aheadOfSpyPct: number | null;
+  } | null>(null);
 
   /** False until overview-market finishes when any symbols need a quote. */
   const [overviewReady, setOverviewReady] = useState(false);
@@ -487,6 +503,41 @@ function PortfolioOverviewCardsInner({
     return benchmarkCompare?.aheadPct ?? null;
   }, [timeWeightedReturnPct, benchmarkCompare?.benchmarkPct, benchmarkCompare?.aheadPct]);
 
+  if (marksReady) {
+    lastLiveMetricsRef.current = {
+      netWorth,
+      invested,
+      tradingProfitUsd,
+      tradingProfitPct,
+      realizedLifetimeUsd,
+      unrealizedLifetimeUsd,
+      timeWeightedReturnPct,
+      aheadOfSpyPct,
+    };
+  }
+  const sticky = lastLiveMetricsRef.current;
+  const showMarksSkeleton = !marksReady && sticky == null;
+  const displayNetWorth = marksReady ? netWorth : (sticky?.netWorth ?? netWorth);
+  const displayInvested = marksReady ? invested : (sticky?.invested ?? invested);
+  const displayTradingProfitUsd = marksReady
+    ? tradingProfitUsd
+    : (sticky?.tradingProfitUsd ?? tradingProfitUsd);
+  const displayTradingProfitPct = marksReady
+    ? tradingProfitPct
+    : (sticky?.tradingProfitPct ?? tradingProfitPct);
+  const displayRealizedLifetimeUsd = marksReady
+    ? realizedLifetimeUsd
+    : (sticky?.realizedLifetimeUsd ?? realizedLifetimeUsd);
+  const displayUnrealizedLifetimeUsd = marksReady
+    ? unrealizedLifetimeUsd
+    : (sticky?.unrealizedLifetimeUsd ?? unrealizedLifetimeUsd);
+  const displayTimeWeightedReturnPct = marksReady
+    ? timeWeightedReturnPct
+    : (sticky?.timeWeightedReturnPct ?? timeWeightedReturnPct);
+  const displayAheadOfSpyPct = marksReady
+    ? aheadOfSpyPct
+    : (sticky?.aheadOfSpyPct ?? aheadOfSpyPct);
+
   const { annualUsd: dividendAnnualUsd, yieldPct: dividendWeightedYield } = useMemo(
     () => portfolioDividendIncome(holdings, yieldBySymbol),
     [holdings, yieldBySymbol],
@@ -498,10 +549,11 @@ function PortfolioOverviewCardsInner({
   /** Only skeleton when we have neither API nor local Dietz yet (e.g. still hydrating txs). */
   const showTimeWeightedSkeleton =
     !showEmptyPortfolioMetrics &&
-    transactions.length > 0 &&
-    benchmarkLoading &&
-    timeWeightedReturnPct == null &&
-    aheadOfSpyPct == null;
+    (showMarksSkeleton ||
+      (transactions.length > 0 &&
+        benchmarkLoading &&
+        displayTimeWeightedReturnPct == null &&
+        displayAheadOfSpyPct == null));
 
   const totalProfitBreakdownId = useId();
 
@@ -512,16 +564,16 @@ function PortfolioOverviewCardsInner({
       return;
     }
     setAthSnapshot({
-      marketReady: true,
-      athReturnPct: tradingProfitPct,
+      marketReady: marksReady || sticky != null,
+      athReturnPct: displayTradingProfitPct,
     });
-  }, [symbols.length, tradingProfitPct, setAthSnapshot]);
+  }, [symbols.length, marksReady, sticky, displayTradingProfitPct, setAthSnapshot]);
 
   const mobileProfitUsdLabel = useMemo(() => {
     if (showEmptyPortfolioMetrics) return `+${usd.format(0)}`;
-    if (!Number.isFinite(tradingProfitUsd)) return "—";
-    return `${tradingProfitUsd >= 0 ? "+" : ""}${usd.format(tradingProfitUsd)}`;
-  }, [showEmptyPortfolioMetrics, tradingProfitUsd]);
+    if (!Number.isFinite(displayTradingProfitUsd)) return "—";
+    return `${displayTradingProfitUsd >= 0 ? "+" : ""}${usd.format(displayTradingProfitUsd)}`;
+  }, [showEmptyPortfolioMetrics, displayTradingProfitUsd]);
 
   const mobileDividendsRight = useMemo(() => {
     if (showEmptyPortfolioMetrics) return `${usd.format(0)} · ${pctFmt.format(0)}%`;
@@ -539,32 +591,41 @@ function PortfolioOverviewCardsInner({
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <p className="text-xs font-medium text-fg-muted">Value</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums tracking-tight text-fg">
-                <LiveDigitFlashText
-                  value={normalizeUsdForDisplay(netWorth)}
-                  text={usd.format(normalizeUsdForDisplay(netWorth))}
-                  animate
-                />
-              </p>
-              <p
-                className={cn(
-                  "mt-1 text-sm font-normal tabular-nums",
-                  tradingProfitUsd >= 0 ? "text-up" : "text-down",
-                )}
-              >
-                {mobileProfitUsdLabel}
-                {showEmptyPortfolioMetrics ||
-                (tradingProfitPct != null && Number.isFinite(tradingProfitPct)) ? (
-                  <>
-                    {" "}
-                    (
-                    <PctWithCaret
-                      value={showEmptyPortfolioMetrics ? 0 : (tradingProfitPct as number)}
-                    />{" "}
-                    <span className="text-fg-muted">on cost</span>)
-                  </>
-                ) : null}
-              </p>
+              {showMarksSkeleton && !showEmptyPortfolioMetrics ? (
+                <>
+                  <div className="mt-1 h-8 w-[min(100%,9rem)] animate-pulse rounded-md bg-skeleton" aria-hidden />
+                  <div className="mt-1 h-4 w-28 animate-pulse rounded bg-skeleton" aria-hidden />
+                </>
+              ) : (
+                <>
+                  <p className="mt-1 text-2xl font-semibold tabular-nums tracking-tight text-fg">
+                    <LiveDigitFlashText
+                      value={normalizeUsdForDisplay(displayNetWorth)}
+                      text={usd.format(normalizeUsdForDisplay(displayNetWorth))}
+                      animate
+                    />
+                  </p>
+                  <p
+                    className={cn(
+                      "mt-1 text-sm font-normal tabular-nums",
+                      displayTradingProfitUsd >= 0 ? "text-up" : "text-down",
+                    )}
+                  >
+                    {mobileProfitUsdLabel}
+                    {showEmptyPortfolioMetrics ||
+                    (displayTradingProfitPct != null && Number.isFinite(displayTradingProfitPct)) ? (
+                      <>
+                        {" "}
+                        (
+                        <PctWithCaret
+                          value={showEmptyPortfolioMetrics ? 0 : (displayTradingProfitPct as number)}
+                        />{" "}
+                        <span className="text-fg-muted">on cost</span>)
+                      </>
+                    ) : null}
+                  </p>
+                </>
+              )}
             </div>
             {mobileToolbarActions ? (
               <div className="flex shrink-0 items-center gap-2">{mobileToolbarActions}</div>
@@ -578,11 +639,12 @@ function PortfolioOverviewCardsInner({
                 <PctWithCaret value={0} className="text-[14px] font-medium leading-5" />
               ) : showTimeWeightedSkeleton ? (
                 <div className="h-4 w-14 animate-pulse rounded bg-skeleton" aria-hidden />
-              ) : timeWeightedReturnPct == null || !Number.isFinite(timeWeightedReturnPct) ? (
+              ) : displayTimeWeightedReturnPct == null ||
+                !Number.isFinite(displayTimeWeightedReturnPct) ? (
                 <span className="text-[14px] font-medium leading-5 tabular-nums text-fg">—</span>
               ) : (
                 <PctWithCaret
-                  value={timeWeightedReturnPct}
+                  value={displayTimeWeightedReturnPct}
                   className="text-[14px] font-medium leading-5"
                 />
               )}
@@ -622,14 +684,23 @@ function PortfolioOverviewCardsInner({
       <div className="hidden grid-cols-2 gap-4 md:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0 sm:grid">
         <div className={OVERVIEW_METRIC_CARD_CLASS}>
           <p className="text-xs font-medium text-fg-muted">Value</p>
-          <p className="text-2xl font-semibold tabular-nums tracking-tight text-fg">
-            <LiveDigitFlashText
-              value={normalizeUsdForDisplay(netWorth)}
-              text={usd.format(normalizeUsdForDisplay(netWorth))}
-              animate
-            />
-          </p>
-          <p className="text-sm text-fg-muted">{usd.format(invested)} invested</p>
+          {showMarksSkeleton && !showEmptyPortfolioMetrics ? (
+            <>
+              <div className="h-8 w-[min(100%,9rem)] max-w-full animate-pulse rounded-md bg-skeleton" aria-hidden />
+              <div className="h-4 w-28 animate-pulse rounded bg-skeleton" aria-hidden />
+            </>
+          ) : (
+            <>
+              <p className="text-2xl font-semibold tabular-nums tracking-tight text-fg">
+                <LiveDigitFlashText
+                  value={normalizeUsdForDisplay(displayNetWorth)}
+                  text={usd.format(normalizeUsdForDisplay(displayNetWorth))}
+                  animate
+                />
+              </p>
+              <p className="text-sm text-fg-muted">{usd.format(displayInvested)} invested</p>
+            </>
+          )}
         </div>
 
         <div className={OVERVIEW_METRIC_CARD_CLASS}>
@@ -643,24 +714,29 @@ function PortfolioOverviewCardsInner({
                 <PctWithCaret value={0} /> <span className="text-fg-muted">on cost</span>
               </p>
             </>
+          ) : showMarksSkeleton ? (
+            <>
+              <div className="h-8 w-[min(100%,7rem)] max-w-full animate-pulse rounded-md bg-skeleton" aria-hidden />
+              <div className="h-4 w-28 animate-pulse rounded bg-skeleton" aria-hidden />
+            </>
           ) : (
             <TradingProfitBreakdownTooltip
               tooltipId={totalProfitBreakdownId}
-              realizedLifetimeUsd={realizedLifetimeUsd}
-              unrealizedLifetimeUsd={unrealizedLifetimeUsd}
+              realizedLifetimeUsd={displayRealizedLifetimeUsd}
+              unrealizedLifetimeUsd={displayUnrealizedLifetimeUsd}
             >
               <p
                 className={cn(
                   "cursor-help text-2xl font-semibold tabular-nums tracking-tight",
-                  tradingProfitUsd >= 0 ? "text-up" : "text-down",
+                  displayTradingProfitUsd >= 0 ? "text-up" : "text-down",
                 )}
               >
-                {`${tradingProfitUsd >= 0 ? "+" : ""}${usd.format(tradingProfitUsd)}`}
+                {`${displayTradingProfitUsd >= 0 ? "+" : ""}${usd.format(displayTradingProfitUsd)}`}
               </p>
               <p className="cursor-help text-sm tabular-nums">
-                {tradingProfitPct != null ? (
+                {displayTradingProfitPct != null ? (
                   <>
-                    <PctWithCaret value={tradingProfitPct} />{" "}
+                    <PctWithCaret value={displayTradingProfitPct} />{" "}
                     <span className="text-fg-muted">on cost</span>
                   </>
                 ) : (
@@ -687,19 +763,22 @@ function PortfolioOverviewCardsInner({
             </>
           ) : (
             <>
-              {timeWeightedReturnPct != null ? (
+              {displayTimeWeightedReturnPct != null ? (
                 <p className="text-2xl font-semibold tabular-nums tracking-tight">
-                  <PctWithCaret value={timeWeightedReturnPct} caretSize={OVERVIEW_PCT_CARET_LG} />
+                  <PctWithCaret
+                    value={displayTimeWeightedReturnPct}
+                    caretSize={OVERVIEW_PCT_CARET_LG}
+                  />
                 </p>
               ) : (
                 <p className="text-2xl font-semibold tabular-nums tracking-tight text-fg">—</p>
               )}
               <p className="text-sm text-fg-muted">
-                {aheadOfSpyPct != null ? (
-                  aheadOfSpyPct >= 0 ? (
-                    <>Ahead of S&amp;P by {pctFmt.format(aheadOfSpyPct)}%</>
+                {displayAheadOfSpyPct != null ? (
+                  displayAheadOfSpyPct >= 0 ? (
+                    <>Ahead of S&amp;P by {pctFmt.format(displayAheadOfSpyPct)}%</>
                   ) : (
-                    <>Behind S&amp;P by {pctFmt.format(Math.abs(aheadOfSpyPct))}%</>
+                    <>Behind S&amp;P by {pctFmt.format(Math.abs(displayAheadOfSpyPct))}%</>
                   )
                 ) : (
                   "—"
