@@ -27,7 +27,7 @@ export function PortfolioAssetPositionModal({
   companyName: string;
   caption: string;
   logoUrl: string;
-  /** Full asset page (Portfolio tab). */
+  /** Full asset page (Overview / stock details). */
   assetHref: string | null;
   onClose: () => void;
 }) {

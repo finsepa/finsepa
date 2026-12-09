@@ -663,11 +663,17 @@ export function StockPageContent({
   );
 
   const [extendedHoursQuote, setExtendedHoursQuote] = useState<StockExtendedHoursHeader | null>(null);
-  const [extendedHoursLoading, setExtendedHoursLoading] = useState(false);
+  /**
+   * First EH fetch settled for this ticker (or EH not eligible). Until then, skeleton the
+   * whole header price — otherwise we paint RTH close + "closed" then flip to AH tip.
+   */
+  const [extendedHoursReady, setExtendedHoursReady] = useState(() => !showExtendedHoursHeader);
+  const extendedHoursBootstrappedTickerRef = useRef<string | null>(null);
 
   useEffect(() => {
     setExtendedHoursQuote(null);
-    setExtendedHoursLoading(false);
+    setExtendedHoursReady(false);
+    extendedHoursBootstrappedTickerRef.current = null;
   }, [ticker]);
 
   useEffect(() => {
@@ -1129,27 +1135,37 @@ export function StockPageContent({
 
   const sessionCloseForExtendedHours =
     performanceForHeaderFallback?.price ?? chartUi.displayPrice ?? null;
+  const sessionCloseForExtendedHoursRef = useRef(sessionCloseForExtendedHours);
+  sessionCloseForExtendedHoursRef.current = sessionCloseForExtendedHours;
 
   useEffect(() => {
     if (!showExtendedHoursHeader) {
       setExtendedHoursQuote(null);
-      setExtendedHoursLoading(false);
+      setExtendedHoursReady(true);
+      extendedHoursBootstrappedTickerRef.current = null;
       return;
     }
 
     let cancelled = false;
+    const needsSkeleton = extendedHoursBootstrappedTickerRef.current !== ticker;
+    if (needsSkeleton) setExtendedHoursReady(false);
 
-    const load = async () => {
-      if (typeof document !== "undefined" && document.hidden) return;
+    const load = async (opts?: { markReady?: boolean }) => {
+      const shouldMarkReady = opts?.markReady !== false;
+      if (typeof document !== "undefined" && document.hidden) {
+        // Don't leave the header skeleton stuck if the first paint is in a background tab.
+        if (shouldMarkReady && !cancelled) {
+          extendedHoursBootstrappedTickerRef.current = ticker;
+          setExtendedHoursReady(true);
+        }
+        return;
+      }
       const params = new URLSearchParams();
       if (headerMeta?.exchange?.trim()) params.set("exchange", headerMeta.exchange.trim());
       if (headerMeta?.countryIso?.trim()) params.set("country", headerMeta.countryIso.trim());
-      if (
-        sessionCloseForExtendedHours != null &&
-        Number.isFinite(sessionCloseForExtendedHours) &&
-        sessionCloseForExtendedHours > 0
-      ) {
-        params.set("close", String(sessionCloseForExtendedHours));
+      const close = sessionCloseForExtendedHoursRef.current;
+      if (close != null && Number.isFinite(close) && close > 0) {
+        params.set("close", String(close));
       }
       const qs = params.toString();
 
@@ -1164,15 +1180,17 @@ export function StockPageContent({
       } catch {
         if (!cancelled) setExtendedHoursQuote(null);
       } finally {
-        if (!cancelled) setExtendedHoursLoading(false);
+        if (!cancelled && shouldMarkReady) {
+          extendedHoursBootstrappedTickerRef.current = ticker;
+          setExtendedHoursReady(true);
+        }
       }
     };
 
-    setExtendedHoursLoading(true);
     void load();
-    const id = window.setInterval(() => void load(), STOCK_1D_LIVE_PRICE_POLL_MS);
+    const id = window.setInterval(() => void load({ markReady: false }), STOCK_1D_LIVE_PRICE_POLL_MS);
     const onVisibility = () => {
-      if (!document.hidden) void load();
+      if (!document.hidden) void load({ markReady: false });
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
@@ -1185,7 +1203,6 @@ export function StockPageContent({
     showExtendedHoursHeader,
     headerMeta?.exchange,
     headerMeta?.countryIso,
-    sessionCloseForExtendedHours,
   ]);
 
   const extendedHoursHeaderLeft = useMemo(() => {
@@ -1403,7 +1420,12 @@ export function StockPageContent({
         changeAbs={headerDisplayChangeAbs}
         selectionChangeAbs={chartUi.selectionChangeAbs}
         selectionChangePct={chartUi.selectionChangePct}
-        chartLoading={chartUi.loading}
+        chartLoading={
+          chartUi.loading ||
+          (comparePicks.length === 0 &&
+            isUsEquityExtendedHoursHeaderEligible(new Date(), liveRegularSessionActive) &&
+            (headerMetaLoading || (showExtendedHoursHeader && !extendedHoursReady)))
+        }
         chartEmpty={chartUi.empty}
         priceTimestampLabel={chartUi.priceTimestampLabel}
         scrubPeriodLabel={chartUi.scrubPeriodLabel}
@@ -1411,9 +1433,9 @@ export function StockPageContent({
         headerMeta={headerMeta}
         headerMetaLoading={headerMetaLoading}
         headerChartMetric="price"
-        showExtendedHours={showExtendedHoursHeader}
+        showExtendedHours={showExtendedHoursHeader && extendedHoursReady}
         extendedHours={extendedHoursQuote}
-        extendedHoursLoading={extendedHoursLoading}
+        extendedHoursLoading={showExtendedHoursHeader && !extendedHoursReady}
         livePriceFlash={
           liveRegularHeader &&
           !mobileChartScrubActive &&

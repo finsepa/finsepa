@@ -441,7 +441,7 @@ function PortfolioHoldingsTableInner({
         companyName={positionHolding ? portfolioHoldingDisplayName(positionHolding, resolvedCompanyNames) : ""}
         caption={positionHolding ? portfolioAssetSymbolCaption(positionHolding.symbol) : ""}
         logoUrl={positionHolding ? displayLogoUrlForPortfolioSymbol(positionHolding.symbol) : ""}
-        assetHref={positionHolding ? portfolioHoldingAssetHref(positionHolding.symbol, { tab: "holdings" }) : null}
+        assetHref={positionHolding ? portfolioHoldingAssetHref(positionHolding.symbol) : null}
         onClose={closePositionModal}
       />
       <div className={cn("w-full max-md:pb-4 sm:pb-2", className)}>
