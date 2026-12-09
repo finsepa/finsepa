@@ -5,7 +5,10 @@ import { usSessionWallClockUnix } from "./chart-timestamp-format.ts";
 import {
   buildStock1DMultiSessionPointsOrLastCompleted,
   forwardFillStock1DMultiSessionMinutes,
+  stock1DMultiSessionAxisFromPre,
+  stock1DMultiSessionAxisSlots,
   STOCK_1D_MULTI_SESSION_BAR_INTERVAL_SEC,
+  STOCK_1D_MULTI_SESSION_PRE_START_HOUR,
 } from "./stock-1d-multi-session.ts";
 import type { StockChartPoint } from "./stock-chart-types.ts";
 
@@ -54,6 +57,15 @@ test("pre-market with only prior-day bars falls back to completed session day", 
   assert.ok(pts.length >= 2);
   assert.ok(pts.some((p) => p.sessionPhase === "regular"));
   assert.equal(pts.at(-1)?.value, 7400);
+});
+
+test("RTH uses 4a–8p axis (no overnight gutter)", () => {
+  // Wed Dec 9 2026 09:44 ET = 14:44 UTC
+  const rthNow = new Date("2026-12-09T14:44:00.000Z");
+  assert.equal(stock1DMultiSessionAxisFromPre(rthNow), true);
+  const slots = stock1DMultiSessionAxisSlots({ now: rthNow });
+  assert.equal(slots[0]?.hour, STOCK_1D_MULTI_SESSION_PRE_START_HOUR);
+  assert.ok(slots.every((s) => s.hour >= STOCK_1D_MULTI_SESSION_PRE_START_HOUR));
 });
 
 test("extends last print through throughSec for trailing quiet minutes", () => {

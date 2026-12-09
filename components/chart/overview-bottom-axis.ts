@@ -761,7 +761,7 @@ export function buildStock1DLiveSessionAxisLabels(
   return out;
 }
 
-/** Multi-session 1D axis: pre/completed 4a–8p; forming RTH/AH 12a–8p. */
+/** Multi-session 1D axis: 4a–8p while live or on a completed day (no overnight gutter). */
 export function buildStock1DMultiSessionAxisLabels(
   chart: IChartApi,
   sessionYmd: string,

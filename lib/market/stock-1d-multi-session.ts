@@ -19,12 +19,12 @@ import {
 } from "@/lib/market/us-equity-market-session";
 import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
 
-/** Forming RTH/AH axis can include midnight; pre + completed days start at pre (4a). */
+/** Legacy midnight start — retained for callers that force a full calendar-day window. */
 export const STOCK_1D_MULTI_SESSION_AXIS_START_HOUR = 0;
 export const STOCK_1D_MULTI_SESSION_PRE_START_HOUR = 4;
 export const STOCK_1D_MULTI_SESSION_AXIS_END_HOUR = 20;
 
-/** Full slots: 12a · 4a · 8a · 12p · 4p · 8p. Pre/completed drop 12a (start at pre). */
+/** Full slots: 12a · 4a · 8a · 12p · 4p · 8p. Live/completed days drop 12a (start at pre). */
 export const STOCK_1D_MULTI_SESSION_AXIS_SLOTS = [
   { hour: 0, minute: 0 },
   { hour: 4, minute: 0 },
@@ -35,16 +35,16 @@ export const STOCK_1D_MULTI_SESSION_AXIS_SLOTS = [
 ] as const;
 
 /**
- * Use a 4a–8p axis (no empty overnight gutter) when:
- * - showing a completed prior day, or
- * - currently in pre-market (equity prints start at 4a — line should begin at the left).
+ * Use a 4a–8p axis (no empty overnight gutter). US equity prints start at pre-market 4a —
+ * keeping 12a–4a during RTH/AH left a blank strip on the left once the market is open.
  */
 export function stock1DMultiSessionAxisFromPre(now: Date = new Date()): boolean {
   if (isStock1DMultiSessionShowingCompletedDay(now)) return true;
-  return getUsEquityMarketSession(now) === "pre";
+  const session = getUsEquityMarketSession(now);
+  return session === "pre" || session === "regular" || session === "post";
 }
 
-/** Bottom-axis slots for the current multi-session mode (pre/completed → 4a–8p). */
+/** Bottom-axis slots for the current multi-session mode (default → 4a–8p). */
 export function stock1DMultiSessionAxisSlots(
   opts?: { fromPreMarket?: boolean; now?: Date },
 ): readonly { hour: number; minute: number }[] {
@@ -324,8 +324,8 @@ export function buildStock1DMultiSessionPointsOrLastCompleted(
 
 /**
  * Robinhood-style 1D for the display session day.
- * Pre + completed days → 4a–8p (line starts at the left; no empty overnight gutter).
- * Forming RTH/AH → 12a–8p; sessions accumulate L→R up to `now`.
+ * Live (pre/RTH/AH) + completed days → 4a–8p (no empty overnight gutter before prints).
+ * Sessions accumulate L→R up to `now` on a forming day.
  */
 export function buildStock1DMultiSessionPoints(
   bars: readonly Stock1DMultiSessionBar[],
@@ -354,7 +354,7 @@ export function buildStock1DMultiSessionPoints(
     if (!showingCompletedDay && bar.time > nowSec) continue;
     const phase = classifyStock1DMultiSessionPhase(bar.time);
     if (!phase) continue;
-    // 4a–8p axis: skip empty overnight 12a–4a (completed day + live pre-market).
+    // 4a–8p axis: skip empty overnight 12a–4a.
     if (fromPre && phase === "overnight") continue;
     // Progressive: before open, hide RTH/AH placeholders; during pre only pre prints.
     if (!showingCompletedDay && (wall === "pre" || wall === "closed")) {
