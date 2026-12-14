@@ -146,7 +146,6 @@ import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session"
 import { baselineRelativeGradientEnabled } from "@/lib/chart/baseline-relative-gradient";
 import {
   accentAreaGradientColors,
-  baselineSessionDayFillColors,
   baselineUpDownFillColors,
   holdingsAreaUnderlayColors,
   holdingsQuarterBandFill,
@@ -858,22 +857,20 @@ function overviewBaselineOptions(
   open: number,
   variant: "bright" | "dim",
   lightweight = false,
-  _relativeGradient = false,
+  relativeGradient = false,
   /** Crypto asset charts: hide the colored last-price axis tag (header shows live price). */
   hideLastValueTag = false,
   /**
-   * Tip vs prior-close (Robinhood-style): whole 1D line/fill one color.
-   * Avoids red “below open” blotches on an otherwise green day (and vice versa).
+   * Tip vs prior-close: marker / last-price badge hue only.
+   * Line + fill stay multicolor (green above baseline, red below).
    */
   sessionAboveOpen = true,
 ) {
-  const fills = baselineSessionDayFillColors(sessionAboveOpen, variant);
+  const fills = baselineUpDownFillColors(variant);
   const sessionColor = resolveFsColor(sessionAboveOpen ? "--fs-up" : "--fs-down");
   const base = {
     baseValue: { type: "price" as const, price: open },
-    // Session-day single hue: fade under the line (pane-absolute). relativeGradient + a
-    // prior-close base that only exists in another phase leaves a flat band under the tip.
-    relativeGradient: false,
+    relativeGradient,
     lineWidth: 2 as const,
     // Straight segments — Curved over-smooths dense 1D / live ticks.
     lineType: LineType.Simple,
@@ -3859,20 +3856,16 @@ export function PriceChart({
       open,
     );
 
-    // Baseline fills shade the whole band past the base; with a prior-close base the session can sit entirely
-    // on one side, which would paint an empty red/green strip — hide the side the line never reaches.
-    // Session-day color: also hide the unused side from tip vs open so overnight dips below the
-    // dash don't paint a second fill under a green tip (flat relativeGradient band).
+    // Baseline fills shade the whole band past the base; if the session never crosses open,
+    // hide the unused side so we don't paint an empty red/green strip.
     let sessionMin = Infinity;
     let sessionMax = -Infinity;
     for (const p of valuedLineData) {
       if (p.value < sessionMin) sessionMin = p.value;
       if (p.value > sessionMax) sessionMax = p.value;
     }
-    const hideBottomFill =
-      sessionAboveOpen || (prevCloseBase != null && sessionMin >= prevCloseBase);
-    const hideTopFill =
-      !sessionAboveOpen || (prevCloseBase != null && sessionMax <= prevCloseBase);
+    const hideBottomFill = Number.isFinite(sessionMin) && sessionMin >= open;
+    const hideTopFill = Number.isFinite(sessionMax) && sessionMax <= open;
 
     const autoscaleWithPrior = (original: () => AutoscaleInfo | null) => {
       const info = original();
@@ -4014,17 +4007,17 @@ export function PriceChart({
         });
       };
 
-      /** Hover: keep tip-vs-open session color (no dual flip / relativeGradient band). */
+      /** Hover: bright/dim the focused phase; keep multicolor above/below baseline. */
       const paintPhaseColorsOnly = (
         phaseSeries: ISeriesApi<"Baseline">,
         variant: "bright" | "dim",
       ) => {
         const opts = multiSessionPaintOptsRef.current!;
-        const fills = baselineSessionDayFillColors(opts.sessionAboveOpen, variant);
+        const fills = baselineUpDownFillColors(variant);
         phaseSeries.applyOptions({
           baseValue: { type: "price", price: opts.open },
           ...fills,
-          relativeGradient: false,
+          relativeGradient: variant === "bright" ? opts.relGrad : false,
           ...(opts.hideBottomFill
             ? { bottomFillColor1: "rgba(0,0,0,0)", bottomFillColor2: "rgba(0,0,0,0)" }
             : {}),
