@@ -20,9 +20,12 @@ import {
   type FetchInsiderTransactionsOpts,
 } from "@/lib/market/eodhd-insider-transactions";
 import {
+  insiderSnapshotIsFresh,
+  insiderSnapshotIsServable,
+} from "@/lib/market/insider-snapshot-freshness";
+import {
   INSIDER_FORM4_1Y_SEGMENT,
   insiderForm4_1ySnapshotKey,
-  insiderSnapshotIsFresh,
   isUsableInsiderTransactionsSnapshot,
   readInsiderTransactionsSnapshot,
   upsertInsiderTransactionsSnapshot,
@@ -82,7 +85,8 @@ export async function loadInsiderTransactionsForTicker(
 
   if (canonical && !opts?.forceRefresh) {
     const hit = await readInsiderTransactionsSnapshot(ticker);
-    if (hit) {
+    // Stale / frozen window (e.g. empty GLXY snap from before Form 4 coverage) → rebuild.
+    if (hit && insiderSnapshotIsServable(hit)) {
       return payloadFromSnapshot(ticker, hit.payload, "snapshot");
     }
   }

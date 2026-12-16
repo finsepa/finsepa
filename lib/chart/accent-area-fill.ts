@@ -100,28 +100,33 @@ type BaselineFillColors = {
   bottomLineColor: string;
 };
 
-/** Baseline series green/red area fills — uses theme `--fs-up` / `--fs-down`. */
+/**
+ * Baseline series green/red stroke — theme `--fs-up` / `--fs-down`.
+ * Fills stay transparent: LWC Baseline area + `relativeGradient` paints a flat green
+ * band between the prior-close dash and a red (below-base) segment.
+ */
 export function baselineUpDownFillColors(variant: "bright" | "dim" = "bright"): BaselineFillColors {
   const up = resolveFsColor("--fs-up");
   const down = resolveFsColor("--fs-down");
   const upHex = up.match(/^#[0-9a-f]{6}$/i)?.[0] ?? "#16a34a";
   const downHex = down.match(/^#[0-9a-f]{6}$/i)?.[0] ?? "#dc2626";
+  const clear = "rgba(0,0,0,0)";
   if (variant === "dim") {
     return {
-      topFillColor1: hexToRgba(upHex, 0.07),
-      topFillColor2: hexToRgba(upHex, 0.02),
+      topFillColor1: clear,
+      topFillColor2: clear,
       topLineColor: hexToRgba(upHex, 0.33),
-      bottomFillColor1: hexToRgba(downHex, 0.02),
-      bottomFillColor2: hexToRgba(downHex, 0.07),
+      bottomFillColor1: clear,
+      bottomFillColor2: clear,
       bottomLineColor: hexToRgba(downHex, 0.33),
     };
   }
   return {
-    topFillColor1: hexToRgba(upHex, rawPanelLooksDark() ? 0.22 : 0.2),
-    topFillColor2: hexToRgba(upHex, 0.03),
+    topFillColor1: clear,
+    topFillColor2: clear,
     topLineColor: up,
-    bottomFillColor1: hexToRgba(downHex, 0.03),
-    bottomFillColor2: hexToRgba(downHex, rawPanelLooksDark() ? 0.22 : 0.18),
+    bottomFillColor1: clear,
+    bottomFillColor2: clear,
     bottomLineColor: down,
   };
 }

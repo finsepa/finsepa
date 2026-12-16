@@ -17,6 +17,32 @@ function positiveUsd(n: unknown): number | null {
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function nyDayMinutesFromUnix(sec: number): number {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    minute: "numeric",
+    hour12: false,
+  });
+  const parts = fmt.formatToParts(new Date(sec * 1000));
+  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  return hour * 60 + minute;
+}
+
+/**
+ * True when a quote stamp falls in pre [4:00, 9:30) or post **after** 16:00 ET.
+ * 16:00 itself is the RTH cash close — Tiingo IEX often freezes `tngoLast` there;
+ * treating that stamp as AH painted After-hours $0.00.
+ */
+export function isExtendedHoursQuoteTimeSec(sec: number): boolean {
+  const dayMinutes = nyDayMinutesFromUnix(sec);
+  const preStart = 4 * 60;
+  const regularOpen = 9 * 60 + 30;
+  const regularClose = 16 * 60;
+  return (dayMinutes >= preStart && dayMinutes < regularOpen) || dayMinutes > regularClose;
+}
+
 /**
  * Bid/ask mid for extended hours. Rejects placeholder books (wide spread / far from last trade).
  * Universal — e.g. AMZN overnight bid 200 / ask ~265 must not become the AH print.

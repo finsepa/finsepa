@@ -8,6 +8,13 @@ import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { marketSnapshotReadEnabled } from "@/lib/market/market-snapshot-store";
 import type { InsiderTransactionRow } from "@/lib/market/insider-transactions-types";
 
+export {
+  INSIDER_SNAPSHOT_FRESH_MS,
+  insiderSnapshotIsFresh,
+  insiderSnapshotIsServable,
+  insiderSnapshotWindowIsCurrent,
+} from "@/lib/market/insider-snapshot-freshness";
+
 export type InsiderTransactionsSnapshot = {
   ticker: string;
   rows: InsiderTransactionRow[];
@@ -16,9 +23,6 @@ export type InsiderTransactionsSnapshot = {
 };
 
 export const INSIDER_FORM4_1Y_SEGMENT = "form4_1y_v1";
-
-/** Skip cron rebuild when snapshot is newer than this. */
-export const INSIDER_SNAPSHOT_FRESH_MS = 20 * 60 * 60 * 1000;
 
 export function insiderForm4_1ySnapshotKey(ticker: string): string | null {
   const t = ticker.trim().toUpperCase();
@@ -88,10 +92,4 @@ export async function upsertInsiderTransactionsSnapshot(
 
   if (error) return { ok: false, reason: error.message };
   return { ok: true };
-}
-
-export function insiderSnapshotIsFresh(updatedAt: string, nowMs = Date.now()): boolean {
-  const t = Date.parse(updatedAt);
-  if (!Number.isFinite(t)) return false;
-  return nowMs - t < INSIDER_SNAPSHOT_FRESH_MS;
 }

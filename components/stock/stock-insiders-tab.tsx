@@ -182,14 +182,14 @@ function insiderMarkerSide(kind: InsiderTransactionKind): "buy" | "sell" | null 
 function TransactionBadge({ kind }: { kind: InsiderTransactionKind }) {
   if (kind === "purchase") {
     return (
-      <span className="inline-flex rounded-lg bg-[#F0FDF4] px-2 py-0.5 text-[12px] font-normal leading-4 text-up">
+      <span className="inline-flex rounded-lg bg-up-soft px-2 py-0.5 text-[12px] font-normal leading-4 text-up">
         Purchase
       </span>
     );
   }
   if (kind === "planned_sale") {
     return (
-      <span className="inline-flex rounded-lg bg-[#FFF1F2] px-2 py-0.5 text-[12px] font-normal leading-4 text-down">
+      <span className="inline-flex rounded-lg bg-down-soft px-2 py-0.5 text-[12px] font-normal leading-4 text-down">
         Planned sale
       </span>
     );

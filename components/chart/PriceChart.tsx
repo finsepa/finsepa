@@ -862,7 +862,7 @@ function overviewBaselineOptions(
   hideLastValueTag = false,
   /**
    * Tip vs prior-close: marker / last-price badge hue only.
-   * Line + fill stay multicolor (green above baseline, red below).
+   * Line stays multicolor (green above baseline, red below); area fills stay clear.
    */
   sessionAboveOpen = true,
 ) {
@@ -4007,7 +4007,7 @@ export function PriceChart({
         });
       };
 
-      /** Hover: bright/dim the focused phase; keep multicolor above/below baseline. */
+      /** Hover: bright/dim the focused phase; keep multicolor stroke above/below baseline. */
       const paintPhaseColorsOnly = (
         phaseSeries: ISeriesApi<"Baseline">,
         variant: "bright" | "dim",
@@ -4539,7 +4539,7 @@ export function PriceChart({
               </div>
             ))
         : null}
-      {!holdingsStyle && liveTipPulse ? (
+      {!holdingsStyle && !showSkeleton && !loading && ready && liveTipPulse ? (
         <div
           className="pointer-events-none absolute z-[26]"
           style={{

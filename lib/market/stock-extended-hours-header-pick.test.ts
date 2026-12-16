@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  isExtendedHoursQuoteTimeSec,
   midBidAskUsdFromQuotes,
   pickExtendedHoursCandidate,
   resolveExtendedHoursPrintFromQuoteFields,
 } from "./stock-extended-hours-pick.ts";
+
+/** Unix sec for a known America/New_York winter wall time (EST = UTC-5). */
+function nyWallSec(ymd: string, hour: number, minute: number): number {
+  const iso = `${ymd}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00-05:00`;
+  return Math.floor(new Date(iso).getTime() / 1000);
+}
 
 describe("midBidAskUsdFromQuotes", () => {
   it("rejects placeholder overnight books (wide bid/ask)", () => {
@@ -81,5 +88,20 @@ describe("pickExtendedHoursCandidate", () => {
       "closed",
     );
     assert.equal(best?.price, 100.5);
+  });
+});
+
+describe("isExtendedHoursQuoteTimeSec", () => {
+  it("treats 16:00 ET as cash close, not after-hours", () => {
+    assert.equal(isExtendedHoursQuoteTimeSec(nyWallSec("2026-12-11", 16, 0)), false);
+  });
+
+  it("treats 16:01 ET as after-hours", () => {
+    assert.equal(isExtendedHoursQuoteTimeSec(nyWallSec("2026-12-11", 16, 1)), true);
+  });
+
+  it("treats pre-market 9:29 as extended and 9:30 as not", () => {
+    assert.equal(isExtendedHoursQuoteTimeSec(nyWallSec("2026-12-11", 9, 29)), true);
+    assert.equal(isExtendedHoursQuoteTimeSec(nyWallSec("2026-12-11", 9, 30)), false);
   });
 });
