@@ -47,7 +47,7 @@ const HOLDING_COMPANY_NAME_CLASS =
   "truncate text-[14px] font-semibold leading-5 text-fg underline-offset-2 decoration-fg-muted group-hover:underline group-hover/row:underline";
 
 const EARNINGS_GRID =
-  "grid min-w-[640px] grid-cols-[minmax(200px,2fr)_minmax(140px,1fr)_minmax(140px,1fr)] items-center gap-x-2";
+  "grid min-w-[480px] grid-cols-[minmax(200px,2fr)_minmax(140px,1fr)] items-center gap-x-2";
 
 function holdingLookupKey(symbol: string): string {
   return symbol.trim().toUpperCase();
@@ -57,16 +57,6 @@ function isCryptoOrEtfHolding(symbol: string): boolean {
   const cryptoKey = cryptoRouteBase(symbol);
   if (isSupportedCryptoAssetSymbol(cryptoKey)) return true;
   return isStockDetailEtf(holdingLookupKey(symbol));
-}
-
-function formatDaysLeftLabel(daysLeft: number): string {
-  return String(daysLeft);
-}
-
-/** Mobile-only copy: "1 day left" / "79 days left". */
-function formatDaysLeftPhrase(daysLeft: number): string {
-  if (daysLeft === 1) return "1 day left";
-  return `${daysLeft} days left`;
 }
 
 function earningsPreviewItemFromHolding(args: {
@@ -85,47 +75,6 @@ function earningsPreviewItemFromHolding(args: {
     timing: "unknown",
     timingLabel: "",
   };
-}
-
-function DaysLeftCell({
-  daysLeft,
-  loading,
-  align = "left",
-  /** Mobile uses “N day(s) left” text. */
-  compact = false,
-}: {
-  daysLeft: number | null;
-  loading: boolean;
-  align?: "left" | "right";
-  compact?: boolean;
-}) {
-  if (loading) {
-    if (compact) {
-      return <SkeletonBox className="h-4 w-20 rounded" aria-hidden />;
-    }
-    return (
-      <div className={cn("flex items-center", align === "right" && "justify-end")} aria-hidden>
-        <SkeletonBox className="h-4 w-7 rounded" />
-      </div>
-    );
-  }
-  if (daysLeft == null) {
-    return <span className="tabular-nums text-fg">{EM_DASH}</span>;
-  }
-  if (compact) {
-    return (
-      <span className="font-['Inter'] text-[14px] font-medium leading-5 tabular-nums text-fg">
-        {formatDaysLeftPhrase(daysLeft)}
-      </span>
-    );
-  }
-  return (
-    <div className={cn("flex items-center", align === "right" && "justify-end")}>
-      <span className="font-['Inter'] text-[14px] font-medium leading-5 tabular-nums text-fg">
-        {formatDaysLeftLabel(daysLeft)}
-      </span>
-    </div>
-  );
 }
 
 function EarningsDateCell({
@@ -256,12 +205,11 @@ function PortfolioEarningsTableInner({
   function rowMeta(symbol: string): {
     dateLabel: string | null;
     quarterLabel: string | null;
-    daysLeft: number | null;
     metaLoading: boolean;
   } {
     const entry = bySymbol?.[holdingLookupKey(symbol)];
     if (entry?.notApplicable) {
-      return { dateLabel: EM_DASH, quarterLabel: null, daysLeft: null, metaLoading: false };
+      return { dateLabel: EM_DASH, quarterLabel: null, metaLoading: false };
     }
     const metaLoading = entry == null;
     const dateLabel = entry?.earningsDateDisplay?.trim() || null;
@@ -269,7 +217,6 @@ function PortfolioEarningsTableInner({
     return {
       dateLabel: dateLabel ?? (metaLoading ? null : EM_DASH),
       quarterLabel,
-      daysLeft: entry?.daysLeft ?? null,
       metaLoading,
     };
   }
@@ -302,10 +249,7 @@ function PortfolioEarningsTableInner({
             <div className={DEFAULT_TABLE_ROW_HOVER_PAD_CLASS}>
               <div className="flex min-h-[44px] min-w-0 w-full items-end justify-between gap-3 py-0 text-[14px] font-medium leading-5 text-fg-muted">
                 <div className="min-w-0 text-left">Asset</div>
-                <div className="shrink-0 text-right">
-                  <div>Days left</div>
-                  <div className="text-[12px] font-medium leading-4 text-fg-muted">Earnings date</div>
-                </div>
+                <div className="shrink-0 text-right">Earnings date</div>
               </div>
             </div>
             <div className={SCREENER_TABLE_STROKE_INSET_CLASS} aria-hidden />
@@ -315,7 +259,7 @@ function PortfolioEarningsTableInner({
             const logo = displayLogoUrlForPortfolioSymbol(h.symbol);
             const caption = portfolioAssetSymbolCaption(h.symbol);
             const companyName = portfolioHoldingDisplayName(h, resolvedCompanyNames);
-            const { dateLabel, quarterLabel, daysLeft, metaLoading } = rowMeta(h.symbol);
+            const { dateLabel, quarterLabel, metaLoading } = rowMeta(h.symbol);
 
             return (
               <div key={h.id} className={SCREENER_TABLE_DATA_ROW_CLASS}>
@@ -338,13 +282,11 @@ function PortfolioEarningsTableInner({
                       <div className="truncate text-[12px] font-normal leading-4 text-fg-muted">{companyName}</div>
                     </div>
                   </div>
-                  <div className="flex min-w-0 shrink-0 flex-col items-end gap-1">
-                    <DaysLeftCell daysLeft={daysLeft} loading={metaLoading} compact />
+                  <div className="min-w-0 shrink-0">
                     <EarningsDateCell
                       dateLabel={dateLabel}
                       quarterLabel={quarterLabel}
                       loading={metaLoading}
-                      compact
                     />
                   </div>
                 </div>
@@ -358,7 +300,7 @@ function PortfolioEarningsTableInner({
       </div>
 
       <div className="hidden sm:block">
-        <ScreenerTableScroll className="sm:pb-6" minWidthClassName="min-w-[640px]">
+        <ScreenerTableScroll className="sm:pb-6" minWidthClassName="min-w-[480px]">
           <div className="bg-surface">
             <div
               className={cn(
@@ -376,7 +318,6 @@ function PortfolioEarningsTableInner({
                   )}
                 >
                   <div className={cn("text-left", TABLE_START_ALIGNED_PAD_CLASS)}>Asset</div>
-                  <div className="text-left">Days left</div>
                   <div className={cn("min-w-0 w-full text-right", TABLE_END_ALIGNED_PAD_CLASS)}>
                     Earnings date
                   </div>
@@ -389,7 +330,7 @@ function PortfolioEarningsTableInner({
               const logo = displayLogoUrlForPortfolioSymbol(h.symbol);
               const caption = portfolioAssetSymbolCaption(h.symbol);
               const companyName = portfolioHoldingDisplayName(h, resolvedCompanyNames);
-              const { dateLabel, quarterLabel, daysLeft, metaLoading } = rowMeta(h.symbol);
+              const { dateLabel, quarterLabel, metaLoading } = rowMeta(h.symbol);
               return (
                 <div key={h.id} className={SCREENER_TABLE_DATA_ROW_CLASS}>
                   <div className={DEFAULT_TABLE_ROW_HOVER_PAD_CLASS}>
@@ -415,9 +356,6 @@ function PortfolioEarningsTableInner({
                           <div className={HOLDING_COMPANY_NAME_CLASS}>{caption}</div>
                           <div className="truncate text-[12px] font-normal leading-4 text-fg-muted">{companyName}</div>
                         </div>
-                      </div>
-                      <div className="min-w-0">
-                        <DaysLeftCell daysLeft={daysLeft} loading={metaLoading} />
                       </div>
                       <div className={cn("min-w-0 w-full text-right", TABLE_END_ALIGNED_PAD_CLASS)}>
                         <EarningsDateCell

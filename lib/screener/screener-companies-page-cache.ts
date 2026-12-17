@@ -10,7 +10,7 @@ import type { ScreenerTableRow } from "@/lib/screener/screener-static";
 import type { ScreenerCanonicalSector } from "@/lib/screener/screener-gics-sectors";
 import type { ScreenerIndustryDrill } from "@/lib/screener/screener-industry-url";
 
-const STORAGE_KEY = "finsepa:screener:companies-pages:v3-lru";
+const STORAGE_KEY = "finsepa:screener:companies-pages:v4-mcap-lru";
 
 const inflight = new Map<string, Promise<ScreenerTableRow[]>>();
 

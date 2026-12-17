@@ -16,7 +16,7 @@ export function EarningsEstimatesSection({
   aboveHeader,
 }: {
   data: StockEarningsEstimatesChart;
-  /** Rendered above the Revenue/EPS toggle row (e.g. Next earnings / Days left). */
+  /** Rendered above the Revenue/EPS toggle row (e.g. Next earnings header stats). */
   aboveHeader?: ReactNode;
 }) {
   const [period, setPeriod] = useState<FundamentalsSeriesMode>("quarterly");

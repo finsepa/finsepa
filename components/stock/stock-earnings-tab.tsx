@@ -114,7 +114,6 @@ const EARNINGS_MONTH_ABBREV = [
 type EarningsCountdownInfo = {
   /** e.g. "Q3, Aug 26". */
   nextEarningsLabel: string;
-  daysLeft: number;
 };
 
 /** `Q1`–`Q4` from a fiscal label like "Q3 2026"; null when unknown. */
@@ -190,11 +189,10 @@ function EarningsCountdownStats({
   const info = useMemo<EarningsCountdownInfo | null>(() => {
     if (todayTick === 0) return null;
     const parsed = parseEarningsReportYmd(reportDateYmd);
-    const daysLeft = earningsDaysLeftFromYmd(reportDateYmd);
-    if (!parsed || daysLeft == null) return null;
+    // Hide past report dates (same gate as the old Days left countdown).
+    if (!parsed || earningsDaysLeftFromYmd(reportDateYmd) == null) return null;
     return {
       nextEarningsLabel: formatNextEarningsLabel(parsed.monthIdx, parsed.day, fiscalPeriodLabel),
-      daysLeft,
     };
   }, [reportDateYmd, fiscalPeriodLabel, todayTick]);
 
@@ -216,10 +214,6 @@ function EarningsCountdownStats({
       <div className="flex flex-col gap-1 border-r border-stroke pr-6">
         <dt className={earningsHeaderStatLabelClass}>Next earnings</dt>
         <dd className={earningsHeaderStatValueClass}>{info ? info.nextEarningsLabel : "TBA"}</dd>
-      </div>
-      <div className="flex flex-col gap-1 border-r border-stroke pr-6">
-        <dt className={earningsHeaderStatLabelClass}>Days left</dt>
-        <dd className={earningsHeaderStatValueClass}>{info ? info.daysLeft : "TBA"}</dd>
       </div>
       <div className="flex flex-col gap-1 border-r border-stroke pr-6">
         <dt className={earningsHeaderStatLabelClass}>EPS estimate</dt>

@@ -357,7 +357,7 @@ export async function buildScreenerCompaniesApiResponse(
   const list = resolveScreenerCompaniesListMode(opts);
   const listKey = list.mode === "all" ? "all" : list.mode === "sector" ? `sector:${list.sector}` : `industry:${list.sector}:${list.industry}`;
   return withScreenerUsMarketCache(
-    "screener-companies-api-response-v9-top10-quotes",
+    "screener-companies-api-response-v10-mcap-resort",
     () => buildScreenerCompaniesApiResponseUncached(p, ps, list),
     [String(p), String(ps), listKey],
   );
@@ -547,7 +547,7 @@ export async function buildScreenerMarketTabApiResponse(
   }
   const listKey = market === "stocks" ? stocksMarketTabCacheKey(opts) : market;
   return withScreenerUsMarketCache(
-    "screener-market-tab-payload-v6-top10-quotes",
+    "screener-market-tab-payload-v7-mcap-resort",
     () => buildScreenerPagePayload(market, opts),
     [market, listKey],
   );

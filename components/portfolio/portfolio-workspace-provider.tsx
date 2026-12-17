@@ -576,16 +576,47 @@ export function PortfolioWorkspaceProvider({
 
   const setSelectedPortfolioId = useCallback<Dispatch<SetStateAction<string | null>>>(
     (action) => {
-      /** On `/home/[id]` the URL owns the selection — navigate and let that page adopt it. */
-      if (typeof action === "string" && typeof window !== "undefined") {
-        const urlId = /^\/home\/([^/?#]+)/.exec(window.location.pathname)?.[1];
-        if (urlId && urlId !== action && isFreePortfolioAccessible(action)) {
-          router.push(`/home/${action}`);
+      /**
+       * Always update selection state first. Navigating `/home/[id]` without setting
+       * `selectedPortfolioId` left the page on the loading shell (URL ≠ state) and looked frozen.
+       */
+      if (typeof action === "string") {
+        if (plan?.isFree && !isFreePortfolioAccessible(action)) {
+          const entry = portfolios.find((p) => p.id === action);
+          if (entry && portfolioIsCombined(entry)) {
+            toastProUpgrade({
+              title: "Pro feature",
+              description: "Combined portfolios are available on Pro only.",
+              onUpgrade: openUpgradePlans,
+            });
+            return;
+          }
+          if (plan.needsFreePortfolioPick) {
+            setFreePortfolioPickOpen(true);
+            return;
+          }
+          toastProUpgrade({
+            title: "Portfolio locked",
+            description: "This portfolio is locked on Free. Upgrade to Pro to open it.",
+            onUpgrade: openUpgradePlans,
+          });
           return;
         }
+        setSelectedPortfolioState((prev) => {
+          if (action !== prev) saveLastSelectedPortfolioId(userId, action);
+          return action;
+        });
+        if (typeof window !== "undefined") {
+          const urlId = /^\/home\/([^/?#]+)/.exec(window.location.pathname)?.[1];
+          if (urlId && urlId !== action) {
+            router.push(`/home/${action}`);
+          }
+        }
+        return;
       }
+
       setSelectedPortfolioState((prev) => {
-        const next = typeof action === "function" ? (action as (p: string | null) => string | null)(prev) : action;
+        const next = (action as (p: string | null) => string | null)(prev);
         if (next != null && plan?.isFree && !isFreePortfolioAccessible(next)) {
           const entry = portfolios.find((p) => p.id === next);
           if (entry && portfolioIsCombined(entry)) {
@@ -3137,6 +3168,14 @@ export function PortfolioWorkspaceProvider({
         ) {
           setSelectedPortfolioState(freePortfolioId);
           saveLastSelectedPortfolioId(userId, freePortfolioId);
+          // Keep `/home/[id]` in sync — state-only snap left URL on the locked book and
+          // stuck the page on the loading shell (selectedId ≠ urlId).
+          if (typeof window !== "undefined") {
+            const urlId = /^\/home\/([^/?#]+)/.exec(window.location.pathname)?.[1];
+            if (urlId && urlId !== freePortfolioId) {
+              router.replace(`/home/${freePortfolioId}`);
+            }
+          }
         }
         return;
       }
@@ -3156,6 +3195,7 @@ export function PortfolioWorkspaceProvider({
     portfolios,
     selectedPortfolioId,
     userId,
+    router,
   ]);
 
   // Unpublish public portfolios when Free plan (after workspace list is trustworthy).

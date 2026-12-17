@@ -890,7 +890,7 @@ function pickNextCalendarReport(
 }
 
 /**
- * Fill missing Next earnings / Days left from the EODHD calendar when History/Trend
+ * Fill missing Next earnings from the EODHD calendar when History/Trend
  * invent an upcoming quarter without a report date (EPS estimate shows, date stays TBA).
  */
 function applyCalendarDateAndTiming(
@@ -2251,7 +2251,7 @@ async function fetchStockEarningsTabPayloadUncached(
         epsTrendMaps,
         historyParsed,
       ),
-      // Preview used to skip calendar → Next earnings/Days left stayed TBA while EPS estimate painted.
+      // Preview used to skip calendar → Next earnings stayed TBA while EPS estimate painted.
       !irOnly
         ? fetchEodhdEarningsCalendarForSymbol(listingCode)
         : Promise.resolve([] as EodhdRawEarningRow[]),

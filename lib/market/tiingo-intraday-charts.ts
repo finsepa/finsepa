@@ -13,11 +13,15 @@ import {
   STOCK_1D_MULTI_SESSION_AXIS_END_HOUR,
   STOCK_1D_MULTI_SESSION_PRE_START_HOUR,
 } from "@/lib/market/stock-1d-multi-session";
-import { STOCK_DISPLAY_TZ } from "@/lib/market/chart-timestamp-format";
+import {
+  STOCK_DISPLAY_TZ,
+  usSessionYmdFromUnixSeconds,
+} from "@/lib/market/chart-timestamp-format";
 import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import type { StockChartPoint } from "@/lib/market/stock-chart-types";
 import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
 import { fetchTiingo1mBars, type Tiingo1mBar } from "@/lib/market/tiingo-http";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
 export type TiingoOhlcBar = {
   time: number;
@@ -133,6 +137,57 @@ export async function loadTiingo1DLinePoints(
     bars.map((b) => ({ time: b.time, value: b.close })),
     now,
   );
+}
+
+/**
+ * RTH-only 1D line (9:30→16:00 ET) from shared Tiingo 1m closes.
+ * Used when multi-session chart is off: live tip=tiingo must still paint today's session.
+ */
+export async function loadTiingo1DRegularSessionLinePoints(
+  ticker: string,
+  now: Date = new Date(),
+): Promise<StockChartPoint[]> {
+  const bars = await loadSharedTiingo1mBars(ticker, 5);
+  if (!bars.length) return [];
+
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const todayYmd = usSessionYmdFromUnixSeconds(nowSec);
+  const byDay = new Map<string, StockChartPoint[]>();
+
+  for (const b of bars) {
+    if (!(b.close > 0) || !Number.isFinite(b.time) || b.time > nowSec) continue;
+    const { ymd, minutes } = nyYmdAndMinutes(b.time);
+    if (minutes < US_REGULAR_OPEN_MIN || minutes > US_REGULAR_CLOSE_MIN) continue;
+    const pt: StockChartPoint = {
+      time: b.time,
+      value: b.close,
+      sessionDate: ymd,
+      timeZone: STOCK_DISPLAY_TZ,
+    };
+    const list = byDay.get(ymd);
+    if (list) list.push(pt);
+    else byDay.set(ymd, [pt]);
+  }
+
+  const wall = getUsEquityMarketSession(now);
+  if (wall === "regular") {
+    const today = byDay.get(todayYmd) ?? [];
+    if (today.length >= 2) return today.sort((a, b) => a.time - b.time);
+  }
+
+  // Pre / post / closed: last completed RTH day present in the Tiingo window.
+  const days = [...byDay.keys()].sort();
+  for (let i = days.length - 1; i >= 0; i--) {
+    const ymd = days[i]!;
+    if (wall === "regular" && ymd === todayYmd) continue;
+    const dayPts = byDay.get(ymd) ?? [];
+    if (dayPts.length >= 2) return dayPts.sort((a, b) => a.time - b.time);
+  }
+
+  // Sparse open: allow a single print so the chart isn't blank at 9:30.
+  const todaySparse = byDay.get(todayYmd) ?? [];
+  if (wall === "regular" && todaySparse.length >= 1) return todaySparse;
+  return [];
 }
 
 /**

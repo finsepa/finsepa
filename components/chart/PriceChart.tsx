@@ -932,8 +932,14 @@ function tradeMarkersForChart(
   data: readonly { time: UTCTimestamp }[],
 ): SeriesMarker<UTCTimestamp>[] {
   const out: SeriesMarker<UTCTimestamp>[] = [];
+  // One hollow disc per calendar day + side. Insiders can file hundreds of sells on
+  // overlapping days — stacking every filing as an LWC marker makes crosshair hover lag.
+  const seen = new Set<string>();
   const sorted = [...tradeMarkers].sort((a, b) => a.date.localeCompare(b.date));
   for (const tm of sorted) {
+    const key = `${tm.date}|${tm.side}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     const time = ymdToBarTime(tm.date, data);
     if (time == null) continue;
     const stroke = tm.side === "buy" ? resolveFsColor("--fs-up") : resolveFsColor("--fs-down");

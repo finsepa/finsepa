@@ -57,3 +57,16 @@ test("normalizeTop500SnapshotRows accepts a usable snapshot and applies exclusio
   assert.equal(normalized!.length, 119);
   assert.ok(!normalized!.some((r) => r.ticker === "GOOG"));
 });
+
+test("normalizeTop500SnapshotRows re-sorts by market cap descending", () => {
+  const rows = Array.from({ length: 120 }, (_, i) => row(`T${String(i).padStart(3, "0")}`, 1e9 + i));
+  rows[10] = row("LRCX", 2e11);
+  rows[20] = row("AAPL", 4e12);
+  rows[30] = row("MSFT", 3e12);
+  const normalized = normalizeTop500SnapshotRows(rows);
+  assert.ok(normalized);
+  assert.deepEqual(
+    normalized!.slice(0, 3).map((r) => r.ticker),
+    ["AAPL", "MSFT", "LRCX"],
+  );
+});

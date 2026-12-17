@@ -5,6 +5,7 @@ import { usSessionWallClockUnix, usSessionYmdFromUnixSeconds } from "@/lib/marke
 import { STOCK_DISPLAY_TZ } from "@/lib/market/chart-timestamp-format";
 import {
   shouldUseTiingoIntradayCharts,
+  loadTiingo1DRegularSessionLinePoints,
   loadTiingoRegularSessionCandles,
 } from "@/lib/market/tiingo-intraday-charts";
 import {
@@ -112,5 +113,48 @@ describe("Tiingo shared bars → candles", () => {
     });
     await fetchTiingo1mBars("AAPL", { rangeDays: 5 });
     assert.equal(calls, 0);
+  });
+
+  it("builds RTH 1D line points for the current session day", async () => {
+    const now = new Date();
+    let ymd = usSessionYmdFromUnixSeconds(Math.floor(now.getTime() / 1000));
+    for (let i = 0; i < 3; i++) {
+      const openProbe = usSessionWallClockUnix(ymd, 12, 0, STOCK_DISPLAY_TZ);
+      const wd = new Intl.DateTimeFormat("en-US", {
+        timeZone: STOCK_DISPLAY_TZ,
+        weekday: "short",
+      }).format(new Date(openProbe * 1000));
+      if (wd !== "Sat" && wd !== "Sun") break;
+      const prev = new Date(`${ymd}T12:00:00.000Z`);
+      prev.setUTCDate(prev.getUTCDate() - 1);
+      ymd = prev.toISOString().slice(0, 10);
+    }
+    const t930 = usSessionWallClockUnix(ymd, 9, 30, STOCK_DISPLAY_TZ);
+    const rows = [
+      { date: new Date(t930 * 1000).toISOString(), open: 100, high: 101, low: 99, close: 100.2, volume: 10 },
+      {
+        date: new Date((t930 + 60) * 1000).toISOString(),
+        open: 100.2,
+        high: 101,
+        low: 100,
+        close: 100.8,
+        volume: 12,
+      },
+      // Pre-market — must be excluded from RTH line.
+      {
+        date: new Date(usSessionWallClockUnix(ymd, 8, 0, STOCK_DISPLAY_TZ) * 1000).toISOString(),
+        open: 99,
+        high: 99,
+        low: 99,
+        close: 99,
+        volume: 1,
+      },
+    ];
+    mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(rows), { status: 200 }));
+    const pts = await loadTiingo1DRegularSessionLinePoints("AAPL", new Date((t930 + 120) * 1000));
+    assert.equal(pts.length, 2);
+    assert.equal(pts[0]?.value, 100.2);
+    assert.equal(pts[1]?.value, 100.8);
+    assert.equal(pts[0]?.sessionDate, ymd);
   });
 });

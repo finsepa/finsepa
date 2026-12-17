@@ -414,12 +414,16 @@ export function StockInsidersTab({ ticker }: { ticker: string }) {
 
   const insiderTradeMarkers = useMemo((): readonly HoldingsTradeMarker[] => {
     const list = rows ?? [];
-    return [...list]
-      .sort((a, b) => a.transactionDate.localeCompare(b.transactionDate))
-      .flatMap((r) => {
-        const side = insiderMarkerSide(r.kind);
-        return side ? [{ date: r.transactionDate, side }] : [];
-      });
+    // Chart only needs one disc per day+side; tooltips still list every filing.
+    const byDaySide = new Map<string, HoldingsTradeMarker>();
+    for (const r of list) {
+      const side = insiderMarkerSide(r.kind);
+      if (!side) continue;
+      const date = r.transactionDate;
+      const key = `${date}|${side}`;
+      if (!byDaySide.has(key)) byDaySide.set(key, { date, side });
+    }
+    return [...byDaySide.values()].sort((a, b) => a.date.localeCompare(b.date));
   }, [rows]);
 
   const insiderTradeTooltipItems = useMemo((): HoldingsTradeTooltipItem[] => {

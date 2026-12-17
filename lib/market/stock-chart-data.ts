@@ -39,6 +39,7 @@ import { getLiveEquityTip } from "@/lib/market/live-equity-tip-provider";
 import { resolveLiveTipProvider } from "@/lib/market/live-tip-provider";
 import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
 import {
+  loadTiingo1DRegularSessionLinePoints,
   loadTiingo5DLinePoints,
   shouldUseTiingoIntradayCharts,
 } from "@/lib/market/tiingo-intraday-charts";
@@ -975,15 +976,29 @@ async function load1DChartPoints(ticker: string, now: Date, nowSec: number): Pro
     if (multi.length >= 2) return multi;
   }
 
-  if (isUsIntradayIndexSymbol(dataTicker) && getUsEquityMarketSession(now) === "regular") {
-    const today = await loadTodayIndexIntraday1DChartPoints(dataTicker, nowSec);
-    if (today.length >= 2) return today;
-  }
-  if (!isStock1DLiveMinuteChartTicker(ticker)) {
-    return loadLatestTradingDay1DChartPoints(dataTicker, now);
+  // Tip=tiingo owns live equities — paint today's RTH from shared Tiingo 1m (WS minute read is off).
+  if (shouldUseTiingoIntradayCharts(ticker) || shouldUseTiingoIntradayCharts(dataTicker)) {
+    const tiingo = await loadTiingo1DRegularSessionLinePoints(dataTicker, now);
+    if (tiingo.length >= 1) return tiingo;
   }
 
   const session = getUsEquityMarketSession(now);
+
+  if (isUsIntradayIndexSymbol(dataTicker) && session === "regular") {
+    const today = await loadTodayIndexIntraday1DChartPoints(dataTicker, nowSec);
+    if (today.length >= 2) return today;
+  }
+
+  // During RTH: prefer today's session bars before freezing on yesterday (non-allowlist / Tiingo miss).
+  if (session === "regular") {
+    const todayYmd = usSessionYmdFromUnixSeconds(nowSec);
+    const { points: todayPts } = await load1DIntradayForSessionYmdWithMeta(dataTicker, todayYmd);
+    if (todayPts.length >= 2) return todayPts;
+  }
+
+  if (!isStock1DLiveMinuteChartTicker(ticker)) {
+    return loadLatestTradingDay1DChartPoints(dataTicker, now);
+  }
 
   // Outside RTH: last completed regular session only (no pre/AH on the chart).
   // Header still shows live pre/AH via the extended-hours quote.
@@ -1515,6 +1530,11 @@ export async function getStockChartPointsForApi(
     }
     // Feel-test multi-session 1D (Yahoo / Massive / WebSocket+REST): Robinhood-style 12a–8p.
     if (usesStock1DMultiSessionChart(ticker) && series === "price") {
+      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
+      return loadStockChartPointsUncached(ticker, "1D", series);
+    }
+    // Tip=tiingo: uncached 1D so today's RTH bars aren't frozen on prior-session CDN cache.
+    if (series === "price" && shouldUseTiingoIntradayCharts(ticker)) {
       logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
       return loadStockChartPointsUncached(ticker, "1D", series);
     }

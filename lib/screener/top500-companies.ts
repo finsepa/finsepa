@@ -80,7 +80,7 @@ async function loadTop500UniversePreferSnapshot(): Promise<TopCompanyUniverseRow
 
 const getTop500UniverseData = unstable_cache(
   loadTop500UniversePreferSnapshot,
-  ["screener-top500-universe-v16-issuer-dedupe-mcap"],
+  ["screener-top500-universe-v17-mcap-resort"],
   { revalidate: REVALIDATE_SCREENER_IDENTITY },
 );
 

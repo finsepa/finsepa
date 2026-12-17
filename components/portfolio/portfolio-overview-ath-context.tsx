@@ -29,7 +29,12 @@ export function PortfolioOverviewAthProvider({ children }: { children: ReactNode
     athReturnPct: null,
   });
   const setAthSnapshot = useCallback((s: PortfolioOverviewAthSnapshot) => {
-    setSnapshotState(s);
+    setSnapshotState((prev) => {
+      if (prev.marketReady === s.marketReady && prev.athReturnPct === s.athReturnPct) {
+        return prev;
+      }
+      return s;
+    });
   }, []);
   const value = useMemo(() => ({ snapshot, setAthSnapshot }), [snapshot, setAthSnapshot]);
   return (

@@ -23,7 +23,11 @@ export function normalizeTop500SnapshotRows(
   rows: readonly TopCompanyUniverseRow[] | null | undefined,
 ): TopCompanyUniverseRow[] | null {
   if (!rows?.length) return null;
-  const filtered = filterScreenerTop500ExcludedTickers(rows).slice(0, 500);
+  const filtered = filterScreenerTop500ExcludedTickers(rows);
   if (filtered.length < TOP500_SNAPSHOT_MIN_ROWS) return null;
-  return filtered;
+  // Always re-assert market-cap order — a shuffled cron blob must not become Companies #1–N.
+  const sorted = [...filtered].sort(
+    (a, b) => b.marketCapUsd - a.marketCapUsd || a.ticker.localeCompare(b.ticker),
+  );
+  return sorted.slice(0, 500);
 }

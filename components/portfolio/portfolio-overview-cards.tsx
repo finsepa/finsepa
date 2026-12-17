@@ -12,7 +12,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { usePortfolioOverviewAthPublisher } from "@/components/portfolio/portfolio-overview-ath-context";
 import { usePortfolioWorkspace } from "@/components/portfolio/portfolio-workspace-context";
 
 import { MOBILE_ELEVATED_CARD_CLASS } from "@/components/design-system/card-surface-styles";
@@ -556,18 +555,6 @@ function PortfolioOverviewCardsInner({
         displayAheadOfSpyPct == null));
 
   const totalProfitBreakdownId = useId();
-
-  const setAthSnapshot = usePortfolioOverviewAthPublisher();
-  useEffect(() => {
-    if (symbols.length === 0) {
-      setAthSnapshot({ marketReady: true, athReturnPct: null });
-      return;
-    }
-    setAthSnapshot({
-      marketReady: marksReady || sticky != null,
-      athReturnPct: displayTradingProfitPct,
-    });
-  }, [symbols.length, marksReady, sticky, displayTradingProfitPct, setAthSnapshot]);
 
   const mobileProfitUsdLabel = useMemo(() => {
     if (showEmptyPortfolioMetrics) return `+${usd.format(0)}`;

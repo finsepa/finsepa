@@ -198,6 +198,12 @@ export function TransactionPortfolioField({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                // Locked Free books: setter toasts / opens pick modal — keep menu open so
+                // the lock affordance stays visible (closing looked like a freeze).
+                if (isLockedOnFree) {
+                  setSelectedPortfolioId(p.id);
+                  return;
+                }
                 setSelectedPortfolioId(p.id);
                 onSelectPortfolio?.(p.id);
                 setOpen(false);

@@ -49,7 +49,7 @@ async function buildScreenerStaticLayerUncached(): Promise<ScreenerCompaniesStat
 
 const getScreenerCompaniesStaticLayerCached = unstable_cache(
   buildScreenerStaticLayerUncached,
-  ["screener-v2-companies-static-layer-v6-issuer-dedupe-mcap"],
+  ["screener-v2-companies-static-layer-v7-mcap-resort"],
   { revalidate: REVALIDATE_SCREENER_IDENTITY },
 );
 
