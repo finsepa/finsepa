@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   isStock1DLiveMinuteChartTicker,
   STOCK_1D_LIVE_MINUTE_CHART_DEFAULT_TICKERS,
+  usesStock1DLiveFormingSessionChart,
+  usesStock1DLiveTiingoRthChart,
   usesStock1DLiveWsMinutePipeline,
   usesStock1DLiveWsPostMarketChart,
 } from "@/lib/market/stock-1d-live-minute-chart-tickers";
@@ -78,8 +80,13 @@ test("tip=tiingo disables equity WS minute pipeline for mapped symbols", () => {
     const rth = new Date("2026-12-02T20:00:00.000Z");
     assert.equal(usesStock1DLiveWsMinutePipeline("AAPL", rth), false);
     assert.equal(usesStock1DLiveWsPostMarketChart("AAPL", rth), false);
+    assert.equal(usesStock1DLiveTiingoRthChart("AAPL", rth), true);
+    assert.equal(usesStock1DLiveTiingoRthChart("SPOT", rth), true);
+    assert.equal(usesStock1DLiveFormingSessionChart("AAPL", rth), true);
+    assert.equal(usesStock1DLiveFormingSessionChart("NFLX", rth), true);
     // Cash indices are not Tiingo-mapped — allowlist gate still applies (AAPL-only default list).
     assert.equal(isStock1DLiveMinuteChartTicker("GSPC.INDX"), false);
+    assert.equal(usesStock1DLiveTiingoRthChart("GSPC.INDX", rth), false);
   } finally {
     if (prev === undefined) delete process.env.LIVE_TIP_PROVIDER;
     else process.env.LIVE_TIP_PROVIDER = prev;

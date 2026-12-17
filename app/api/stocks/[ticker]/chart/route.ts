@@ -15,12 +15,14 @@ import {
 } from "@/lib/market/stock-chart-data";
 import {
   isStock1DLiveMinuteChartTicker,
+  usesStock1DLiveTiingoRthChart,
   usesStock1DLiveWsMinutePipeline,
   usesStock1DLiveWsPostMarketChart,
 } from "@/lib/market/stock-1d-live-minute-chart-tickers";
 import { usesStock1DMultiSessionChart } from "@/lib/market/stock-1d-multi-session";
 import { isStockChartRange, sliceStockChartPointsForRange } from "@/lib/market/stock-chart-api";
 import { isStockChartSeries, type StockChartRange, type StockChartSeries } from "@/lib/market/stock-chart-types";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import { isSingleAssetMode, isSupportedAsset } from "@/lib/features/single-asset";
 import { getNvdaChartPoints } from "@/lib/fixtures/nvda";
 import { getCurrencyChartPoints } from "@/lib/market/currency-page-initial-data";
@@ -91,13 +93,16 @@ export async function GET(request: Request, { params }: Ctx) {
   const multiSession1D =
     series === "price" && range === "1D" && !cadenceDaily && usesStock1DMultiSessionChart(routeTicker);
   // Live-minute allowlist outside RTH uses the same Yahoo/EODHD multi-session loader (mobile parity).
+  // Must not fire during RTH when tip=tiingo disables the WS pipeline — that wrongly forced
+  // `liveSessionMinute=false` and prior-session cache headers for every mapped equity.
   const liveMinuteOutsideRth =
     series === "price" &&
     range === "1D" &&
     !cadenceDaily &&
     !multiSession1D &&
     isStock1DLiveMinuteChartTicker(routeTicker) &&
-    !usesStock1DLiveWsMinutePipeline(routeTicker, now);
+    !usesStock1DLiveWsMinutePipeline(routeTicker, now) &&
+    getUsEquityMarketSession(now) !== "regular";
   // Multi-session tip charts own the 1D axis (12a–8p) — not the RTH live-minute pin.
   const liveSessionMinute =
     series === "price" &&
@@ -108,19 +113,22 @@ export async function GET(request: Request, { params }: Ctx) {
     isStock1DLiveSessionMinuteChart(routeTicker, now);
   const livePostMarketChart =
     series === "price" && !multiSession1D && usesStock1DLiveWsPostMarketChart(routeTicker, now);
+  const tipTiingoLiveRth =
+    series === "price" && range === "1D" && !cadenceDaily && usesStock1DLiveTiingoRthChart(routeTicker, now);
+  // Completed-session charts only — tip=tiingo RTH / WS forming sessions must not use the day cache.
   const priorSession1D =
     range === "1D" &&
     !cadenceDaily &&
     (series !== "price" ||
       (!multiSession1D &&
         !liveMinuteOutsideRth &&
+        !tipTiingoLiveRth &&
+        !liveSessionMinute &&
         !usesStock1DLiveWsMinutePipeline(routeTicker, now) &&
         !livePostMarketChart));
   let cacheControl =
     series === "price" &&
-    (multiSession1D ||
-      liveMinuteOutsideRth ||
-      ((usesStock1DLiveWsMinutePipeline(routeTicker, now) || livePostMarketChart) && liveSessionMinute))
+    (multiSession1D || liveMinuteOutsideRth || tipTiingoLiveRth || liveSessionMinute || livePostMarketChart)
       ? CACHE_CONTROL_PRIVATE_NO_STORE
       : priorSession1D
         ? CACHE_CONTROL_PRIVATE_SUPERINVESTOR_HOLDING_CHART

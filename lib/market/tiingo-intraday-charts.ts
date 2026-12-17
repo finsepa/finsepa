@@ -172,21 +172,19 @@ export async function loadTiingo1DRegularSessionLinePoints(
   const wall = getUsEquityMarketSession(now);
   if (wall === "regular") {
     const today = byDay.get(todayYmd) ?? [];
-    if (today.length >= 2) return today.sort((a, b) => a.time - b.time);
+    // Prefer today's session even when sparse — never fall back to yesterday mid-RTH.
+    if (today.length >= 1) return today.sort((a, b) => a.time - b.time);
   }
 
   // Pre / post / closed: last completed RTH day present in the Tiingo window.
   const days = [...byDay.keys()].sort();
   for (let i = days.length - 1; i >= 0; i--) {
     const ymd = days[i]!;
-    if (wall === "regular" && ymd === todayYmd) continue;
+    if (ymd === todayYmd) continue;
     const dayPts = byDay.get(ymd) ?? [];
     if (dayPts.length >= 2) return dayPts.sort((a, b) => a.time - b.time);
   }
 
-  // Sparse open: allow a single print so the chart isn't blank at 9:30.
-  const todaySparse = byDay.get(todayYmd) ?? [];
-  if (wall === "regular" && todaySparse.length >= 1) return todaySparse;
   return [];
 }
 

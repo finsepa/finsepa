@@ -99,6 +99,32 @@ export function isStock1DLiveMinuteChartTicker(ticker: string): boolean {
 }
 
 /**
+ * Tip=tiingo owns live RTH 1D for mapped equities (WS minute store is off).
+ * Same forming-session semantics as the WS pipeline: client refresh, tip pin, no prior-day seed.
+ */
+export function usesStock1DLiveTiingoRthChart(
+  ticker: string,
+  now: Date = new Date(),
+): boolean {
+  return tipTiingoOwnsEquityLive(ticker) && getUsEquityMarketSession(now) === "regular";
+}
+
+/**
+ * Forming-session 1D chart (WS allowlist, tip=tiingo RTH, or frozen post-market WS chart).
+ * Client-safe — shared by PriceChart refresh gates and API `liveSessionMinute`.
+ */
+export function usesStock1DLiveFormingSessionChart(
+  ticker: string,
+  now: Date = new Date(),
+): boolean {
+  return (
+    usesStock1DLiveWsMinutePipeline(ticker, now) ||
+    usesStock1DLiveWsPostMarketChart(ticker, now) ||
+    usesStock1DLiveTiingoRthChart(ticker, now)
+  );
+}
+
+/**
  * Single gate for the live 1D WS pipeline (chart, header spot poll, client tail pin).
  * Uses allowlist + session clock (weekends + full NYSE/Nasdaq holidays → closed).
  * No per-symbol EODHD holiday probes.

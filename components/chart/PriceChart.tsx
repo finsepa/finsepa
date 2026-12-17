@@ -82,7 +82,13 @@ import {
   readStock1DSessionBarsFromStorage,
   writeStock1DSessionBarsToStorage,
 } from "@/lib/chart/stock-1d-session-bars-storage";
-import { isStock1DLiveMinuteChartTicker, usesStock1DLiveWsMinutePipeline, usesStock1DLiveWsPostMarketChart } from "@/lib/market/stock-1d-live-minute-chart-tickers";
+import {
+  isStock1DLiveMinuteChartTicker,
+  usesStock1DLiveFormingSessionChart,
+  usesStock1DLiveTiingoRthChart,
+  usesStock1DLiveWsMinutePipeline,
+  usesStock1DLiveWsPostMarketChart,
+} from "@/lib/market/stock-1d-live-minute-chart-tickers";
 import { cryptoChartApiRangeParam } from "@/lib/market/crypto-chart-range";
 import { isCryptoLive1DSymbol, usesCryptoLogPriceScale } from "@/lib/market/crypto-live-1d-tickers";
 import { pinCryptoLive1DChartTip } from "@/lib/chart/crypto-live-1d-chart-tip";
@@ -300,10 +306,7 @@ function resolveInitialLiveSessionMinute(
 ): boolean {
   if (prop != null) return prop;
   if (initialChart?.liveSessionMinute != null) return initialChart.liveSessionMinute;
-  if (kind === "stock" && usesStock1DLiveWsMinutePipeline(symbol, new Date())) {
-    return true;
-  }
-  if (kind === "stock" && usesStock1DLiveWsPostMarketChart(symbol, new Date())) {
+  if (kind === "stock" && usesStock1DLiveFormingSessionChart(symbol, new Date())) {
     return true;
   }
   return false;
@@ -1378,14 +1381,14 @@ export function PriceChart({
         );
       }
     }
-    // Non-allowlist 1D: render prior-session EODHD intraday as-is (header carries live spot).
+    // Prior-session 1D (non-live): render EODHD/Tiingo completed day as-is (header carries live spot).
+    // Tip=tiingo RTH is a forming session — do not freeze on this short-circuit.
     if (
       kind === "stock" &&
       range === "1D" &&
       !holdingsStyle &&
       !liveSessionMinute &&
-      !usesStock1DLiveWsMinutePipeline(symbol, now) &&
-      !usesStock1DLiveWsPostMarketChart(symbol, now)
+      !usesStock1DLiveFormingSessionChart(symbol, now)
     ) {
       return chartSourcePoints;
     }
@@ -3249,11 +3252,13 @@ export function PriceChart({
           series === "price" &&
           !holdingsStyle &&
           (regularSession
-            ? (usesStock1DLiveWsMinutePipeline(symbol, now) && !ssrLive1DReady) ||
+            ? // WS allowlist + tip=tiingo RTH: no-store API replaces stale SSR/prior-session seed.
+              (usesStock1DLiveFormingSessionChart(symbol, now) && !ssrLive1DReady) ||
               // US indices: SSR seed can be a prior session; the API serves today's intraday.
               /\.INDX$/i.test(symbol.trim())
             : referenceTicker ||
               usesStock1DLiveWsPostMarketChart(symbol, now) ||
+              usesStock1DLiveTiingoRthChart(symbol, now) ||
               !(
                 initialChart.liveSessionMinute === false &&
                 initialChart.points.length > 0

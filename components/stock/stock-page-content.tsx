@@ -92,7 +92,11 @@ import {
   STOCK_1D_LIVE_PRICE_POLL_MS,
   STOCK_1D_LIVE_WS_PRICE_POLL_MS,
 } from "@/lib/chart/stock-live-poll-intervals";
-import { usesStock1DLiveWsMinutePipeline, usesStock1DLiveWsPostMarketChart } from "@/lib/market/stock-1d-live-minute-chart-tickers";
+import {
+  usesStock1DLiveFormingSessionChart,
+  usesStock1DLiveWsMinutePipeline,
+  usesStock1DLiveWsPostMarketChart,
+} from "@/lib/market/stock-1d-live-minute-chart-tickers";
 import {
   isStock1DMultiSessionShowingCompletedDay,
   usesStock1DMultiSessionChart,
@@ -734,8 +738,8 @@ export function StockPageContent({
     const ssrSpotSeed =
       stockPageSsrHasLiveSpotSeed(initialPageData, ticker) &&
       getUsEquityMarketSession(new Date()) === "regular";
-    // Crypto-style 5s for WS allowlist; 15s for EODHD-backed quotes.
-    const pollMs = usesStock1DLiveWsMinutePipeline(ticker, new Date())
+    // Crypto-style 5s for WS allowlist + tip=tiingo RTH; 15s for EODHD-backed quotes.
+    const pollMs = usesStock1DLiveFormingSessionChart(ticker, new Date())
       ? STOCK_1D_LIVE_WS_PRICE_POLL_MS
       : STOCK_1D_LIVE_PRICE_POLL_MS;
 

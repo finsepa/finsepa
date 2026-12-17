@@ -32,7 +32,12 @@ import {
   sessionMinuteBarsNeedsGapFill,
   sessionMinuteBarsTrailingGapSec,
 } from "@/lib/market/stock-ws-priority-universe";
-import { isStock1DLiveMinuteChartTicker, usesStock1DLiveWsMinutePipeline, usesStock1DLiveWsPostMarketChart } from "@/lib/market/stock-1d-live-minute-chart-tickers";
+import {
+  isStock1DLiveMinuteChartTicker,
+  usesStock1DLiveFormingSessionChart,
+  usesStock1DLiveWsMinutePipeline,
+  usesStock1DLiveWsPostMarketChart,
+} from "@/lib/market/stock-1d-live-minute-chart-tickers";
 import { usesStock1DMultiSessionChart } from "@/lib/market/stock-1d-multi-session";
 import { loadStock1DMultiSessionChartPoints } from "@/lib/market/yahoo-1d-multi-session";
 import { getLiveEquityTip } from "@/lib/market/live-equity-tip-provider";
@@ -875,14 +880,14 @@ function historicalSessionIntradayToChartPoints(
   return dedupeAndSort(regular);
 }
 
-/** True when 1D uses the live WS minute pipeline (regular) or frozen post-market chart. */
+/** True when 1D uses a forming-session chart (WS, tip=tiingo RTH, or frozen post-market). */
 export function isStock1DLiveSessionMinuteChart(
   ticker: string,
   now: Date = new Date(),
 ): boolean {
   // JPM/TSLA own a Robinhood-style 12a–8p multi-session 1D — not the 9:30–16:00 WS pin.
   if (usesStock1DMultiSessionChart(ticker)) return false;
-  return usesStock1DLiveWsMinutePipeline(ticker, now) || usesStock1DLiveWsPostMarketChart(ticker, now);
+  return usesStock1DLiveFormingSessionChart(ticker, now);
 }
 
 /** AAPL/NVDA closed-market 1D diagnostics — session/source/interval/coverage. */
