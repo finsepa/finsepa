@@ -16,6 +16,11 @@ import {
   resolveLiveTipProvider,
   type LiveTipProvider,
 } from "@/lib/market/live-tip-provider";
+import {
+  allowsEquityProviderRouting,
+  equityProviderCacheSegment,
+  type EquityProviderRoutingOptions,
+} from "@/lib/market/instrument-identity";
 import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
 import { fetchTiingo1mBars } from "@/lib/market/tiingo-http";
 import { fetchTiingoUsStockLiveQuote } from "@/lib/market/tiingo-us-stock-snapshot";
@@ -133,8 +138,15 @@ async function fetchYahoo1mPrePostBarsUncached(yahooSymbol: string): Promise<Liv
  * or a non-US index (`indexDisablesUsSessionFilters`).
  * When provider is `tiingo`, stocks do **not** fall through to Yahoo — except
  * {@link usesYahooLiveIndexSpot} symbols, which always tip via Yahoo (Tiingo has no `.INDX`).
+ *
+ * Pass `opts.assetClass: "equity"` only when the caller intentionally wants the equity
+ * interpretation of a crypto-catalog ticker (collision). Bare `BTC` / `ETH` without that
+ * return null and never hit Tiingo/Yahoo equity tips.
  */
-export async function getLiveEquityTip(finsepaSymbol: string): Promise<LiveEquityTip | null> {
+export async function getLiveEquityTip(
+  finsepaSymbol: string,
+  opts?: EquityProviderRoutingOptions,
+): Promise<LiveEquityTip | null> {
   const route = finsepaSymbol.trim().toUpperCase();
   if (!route) return null;
   const dataTicker = resolveStockDataTicker(route);
@@ -142,9 +154,14 @@ export async function getLiveEquityTip(finsepaSymbol: string): Promise<LiveEquit
     usesYahooLiveIndexSpot(dataTicker) || usesYahooLiveIndexSpot(route);
   // Cash `.INDX` has no Tiingo map — force Yahoo. ETF proxies (IWM) stay on tip provider.
   const forceYahooIndex =
-    indexYahooAllowlisted && tiingoSymbolForEquity(dataTicker) == null;
+    indexYahooAllowlisted && tiingoSymbolForEquity(dataTicker, opts) == null;
+  if (!forceYahooIndex && !allowsEquityProviderRouting(route, opts)) {
+    return null;
+  }
   const provider: LiveTipProvider = forceYahooIndex ? "yahoo" : resolveLiveTipProvider(route);
-  const yahooSym = yahooSymbolForEquity(dataTicker);
+  const yahooSym = forceYahooIndex || allowsEquityProviderRouting(dataTicker, opts)
+    ? yahooSymbolForEquity(dataTicker)
+    : null;
   if (!yahooSym && provider === "yahoo") return null;
 
   const feelTest = stockFeelTestApproach(route) != null;
@@ -159,14 +176,19 @@ export async function getLiveEquityTip(finsepaSymbol: string): Promise<LiveEquit
   // Stocks/ETFs: allow overnight tips (cash close + prior). Markets was empty on
   // `GET /api/equities/live-quotes` after the close and kept a stale screener %.
 
-  const cacheKey = `live-tip|${provider}|${dataTicker}|${yahooSym ?? ""}`;
+  const idSeg =
+    equityProviderCacheSegment(route, opts) ??
+    (forceYahooIndex ? `index:${dataTicker}` : `deny:${dataTicker}`);
+  // v2 — isolate from pre-identity tip cache entries that may have keyed bare crypto as equity.
+  const cacheKey = `live-tip|v2|${idSeg}|${provider}|${yahooSym ?? ""}`;
   return sharedLiveCacheGet(
     cacheKey,
     TIP_TTL_MS,
     async () => {
       if (provider === "tiingo") {
+        if (!tiingoSymbolForEquity(dataTicker, opts)) return null;
         if (!(await assertTiingoUpstreamOrSkip(dataTicker))) return null;
-        const tiingo = await fetchTiingoUsStockLiveQuote(dataTicker);
+        const tiingo = await fetchTiingoUsStockLiveQuote(dataTicker, opts);
         if (!tiingo) return null;
         return {
           price: tiingo.price,
@@ -211,13 +233,15 @@ export async function getLiveEquityTip(finsepaSymbol: string): Promise<LiveEquit
 export async function getLiveEquityExtendedHoursQuote(
   finsepaSymbol: string,
   now: Date = new Date(),
+  opts?: EquityProviderRoutingOptions,
 ): Promise<YahooChartExtendedHoursQuote | null> {
+  if (!allowsEquityProviderRouting(finsepaSymbol, opts)) return null;
   const dataTicker = resolveStockDataTicker(finsepaSymbol);
   const yahooSym = yahooSymbolForEquity(dataTicker);
   if (!yahooSym) return null;
 
   const wall = getUsEquityMarketSession(now);
-  if (wall !== "pre" && wall !== "post") {
+  if (wall !== "pre" && wall !== "post" && wall !== "overnight") {
     if (wall === "closed" && stockFeelTestApproach(finsepaSymbol) == null) {
       yahooMetricsRecordSkippedClosedSession();
       return null;
@@ -225,8 +249,9 @@ export async function getLiveEquityExtendedHoursQuote(
   }
 
   const sessionBucket = Math.floor(now.getTime() / 60_000);
+  const idSeg = equityProviderCacheSegment(finsepaSymbol, opts) ?? `equity:${dataTicker}`;
   return sharedLiveCacheGet(
-    `live-ext|${yahooSym}|${sessionBucket}`,
+    `live-ext|v2|${idSeg}|${yahooSym}|${sessionBucket}`,
     TIP_TTL_MS,
     async () => {
       if (!(await assertYahooUpstreamOrSkip(yahooSym, "1d"))) return null;
@@ -241,23 +266,35 @@ export async function getLiveEquityExtendedHoursQuote(
  * Tiingo provider / feel-test uses Tiingo 1m; allowlisted cash indices stay on Yahoo
  * (Tiingo has no `.INDX` map).
  */
-export async function getLiveEquity1dBars(finsepaSymbol: string): Promise<LiveEquity1dBar[]> {
+export async function getLiveEquity1dBars(
+  finsepaSymbol: string,
+  opts?: EquityProviderRoutingOptions,
+): Promise<LiveEquity1dBar[]> {
   const route = finsepaSymbol.trim().toUpperCase();
   const dataTicker = resolveStockDataTicker(route);
+  const indexYahooAllowlisted =
+    usesYahooLiveIndexSpot(dataTicker) || usesYahooLiveIndexSpot(route);
   const forceYahooIndex =
-    (usesYahooLiveIndexSpot(dataTicker) || usesYahooLiveIndexSpot(route)) &&
-    tiingoSymbolForEquity(dataTicker) == null;
+    indexYahooAllowlisted && tiingoSymbolForEquity(dataTicker, opts) == null;
+  if (!forceYahooIndex && !allowsEquityProviderRouting(route, opts)) {
+    return [];
+  }
   const useTiingo =
     !forceYahooIndex &&
     (stockFeelTestApproach(route) === "tiingo" || resolveLiveTipProvider(route) === "tiingo");
 
+  const idSeg =
+    equityProviderCacheSegment(route, opts) ??
+    (forceYahooIndex ? `index:${dataTicker}` : `deny:${dataTicker}`);
+
   if (useTiingo) {
+    if (!tiingoSymbolForEquity(dataTicker, opts)) return [];
     return sharedLiveCacheGet(
-      `live-1d-bars|tiingo|${dataTicker}`,
+      `live-1d-bars|v2|tiingo|${idSeg}`,
       BARS_TTL_MS,
       async () => {
         if (!(await assertTiingoUpstreamOrSkip(dataTicker))) return [];
-        const { bars } = await fetchTiingo1mBars(dataTicker, { rangeDays: 5 });
+        const { bars } = await fetchTiingo1mBars(dataTicker, { rangeDays: 5, assetClass: opts?.assetClass });
         return bars.map((b) => ({ time: b.time, value: b.close }));
       },
       (bars) => Array.isArray(bars) && bars.length > 0,
@@ -267,7 +304,7 @@ export async function getLiveEquity1dBars(finsepaSymbol: string): Promise<LiveEq
   const yahooSym = yahooSymbolForEquity(dataTicker);
   if (!yahooSym) return [];
   return sharedLiveCacheGet(
-    `live-1d-bars|${yahooSym}`,
+    `live-1d-bars|v2|${idSeg}|${yahooSym}`,
     BARS_TTL_MS,
     () => fetchYahoo1mPrePostBarsUncached(yahooSym),
     (bars) => Array.isArray(bars) && bars.length > 0,

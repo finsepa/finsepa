@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { EquityProviderRoutingOptions } from "@/lib/market/instrument-identity";
 import { fetchTiingoSnapshotQuote, type TiingoSnapshotQuote } from "@/lib/market/tiingo-http";
 
 export type TiingoUsStockLiveQuote = {
@@ -15,8 +16,9 @@ export type TiingoUsStockLiveQuote = {
  */
 export async function fetchTiingoUsStockLiveQuote(
   finsepaSymbol: string,
+  routing?: EquityProviderRoutingOptions,
 ): Promise<TiingoUsStockLiveQuote | null> {
-  const q: TiingoSnapshotQuote | null = await fetchTiingoSnapshotQuote(finsepaSymbol);
+  const q: TiingoSnapshotQuote | null = await fetchTiingoSnapshotQuote(finsepaSymbol, routing);
   if (!q) return null;
   return {
     price: q.price,

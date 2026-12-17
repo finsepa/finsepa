@@ -43,13 +43,16 @@ export function StockExtendedHoursPrice({ quote, loading = false, resetKey }: Pr
 
   if (!quote) return null;
 
-  // No distinct pre/AH print (tip frozen at close / missing) → still show the column at 0.00.
+  // Prefer server flag (timestamp/session based). Legacy payloads without the flag
+  // still fall back to price≠close — never invent a secondary row from close alone.
   const hasLiveExtendedPrint =
     quote.hasLiveExtendedPrint ?? Math.abs(quote.extendedPrice - quote.closePrice) >= 0.0001;
-  const displayPrice = hasLiveExtendedPrint ? quote.extendedPrice : quote.closePrice;
-  const changeAbs = hasLiveExtendedPrint ? quote.extendedChangeAbs : 0;
-  const changePct = hasLiveExtendedPrint ? quote.extendedChangePct : 0;
-  const flat = !hasLiveExtendedPrint || Math.abs(changePct) < 0.00005;
+  if (!hasLiveExtendedPrint) return null;
+
+  const displayPrice = quote.extendedPrice;
+  const changeAbs = quote.extendedChangeAbs;
+  const changePct = quote.extendedChangePct;
+  const flat = Math.abs(changePct) < 0.00005;
   const isPositive = isPositivePriceChange(changeAbs, changePct);
   const changeClass = flat ? "text-fg-muted" : isPositive ? "text-up" : "text-down";
   const priceText = formatUsdPrice(displayPrice);

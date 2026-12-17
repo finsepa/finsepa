@@ -6,6 +6,7 @@
  * @see https://www.tiingo.com/documentation/equity-realtime-stock-data
  */
 
+import type { EquityProviderRoutingOptions } from "@/lib/market/instrument-identity";
 import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
 import {
   tiingoMetricsClearCircuit,
@@ -121,7 +122,7 @@ type NegEntry = { untilMs: number; status: number | null; bucket: TiingoHttpStat
 type LastGoodTip = { atMs: number; quote: TiingoSnapshotQuote };
 type LastGoodBars = { atMs: number; bars: Tiingo1mBar[] };
 /** Soft bars store shared by tip 1D line + chart/candle paths (per Tiingo symbol). */
-type BarsSoftEntry = { atMs: number; bars: Tiingo1mBar[]; rangeDays: 1 | 5 };
+type BarsSoftEntry = { atMs: number; bars: Tiingo1mBar[]; rangeDays: number };
 
 const DEFAULT_TIMEOUT_MS = 4_000;
 const BARS_TIMEOUT_MS = 8_000;
@@ -412,6 +413,7 @@ async function upstreamSnapshotBatch(
  */
 export async function fetchTiingoSnapshotQuotes(
   finsepaSymbols: readonly string[],
+  routing?: EquityProviderRoutingOptions,
 ): Promise<Map<string, TiingoSnapshotQuote>> {
   const out = new Map<string, TiingoSnapshotQuote>();
   const list = normalizeFinsepaList(finsepaSymbols);
@@ -420,7 +422,7 @@ export async function fetchTiingoSnapshotQuotes(
   if (!(await tiingoUpstreamAllowed(list[0] ?? null, "batch"))) {
     // Still serve fresh tip-cache / last-good without upstream.
     for (const finsepa of list) {
-      const tiingo = tiingoSymbolForEquity(finsepa);
+      const tiingo = tiingoSymbolForEquity(finsepa, routing);
       if (!tiingo) continue;
       const cached = getFreshTip(tiingo);
       if (cached) {
@@ -437,7 +439,7 @@ export async function fetchTiingoSnapshotQuotes(
   let cacheHitCount = 0;
 
   for (const finsepa of list) {
-    const tiingo = tiingoSymbolForEquity(finsepa);
+    const tiingo = tiingoSymbolForEquity(finsepa, routing);
     if (!tiingo) continue;
     const cached = getFreshTip(tiingo);
     if (cached) {
@@ -584,10 +586,11 @@ export async function fetchTiingoSnapshotQuotes(
 /** Single-symbol snapshot via batch path (populates shared tip cache). */
 export async function fetchTiingoSnapshotQuote(
   finsepaSymbol: string,
+  routing?: EquityProviderRoutingOptions,
 ): Promise<TiingoSnapshotQuote | null> {
   const sym = finsepaSymbol.trim().toUpperCase();
   if (!sym) return null;
-  const tiingo = tiingoSymbolForEquity(sym);
+  const tiingo = tiingoSymbolForEquity(sym, routing);
   if (!tiingo) return null;
 
   const key = tipCacheKey(tiingo);
@@ -598,7 +601,7 @@ export async function fetchTiingoSnapshotQuote(
   }
 
   const promise = (async () => {
-    const map = await fetchTiingoSnapshotQuotes([sym]);
+    const map = await fetchTiingoSnapshotQuotes([sym], routing);
     return map.get(sym) ?? null;
   })().finally(() => {
     tipInflight.delete(key);
@@ -653,9 +656,10 @@ function mergeTiingo1mBars(prev: readonly Tiingo1mBar[], next: readonly Tiingo1m
   return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
 
-function trimTiingo1mBarsToLookback(bars: readonly Tiingo1mBar[], rangeDays: 1 | 5): Tiingo1mBar[] {
+function trimTiingo1mBarsToLookback(bars: readonly Tiingo1mBar[], rangeDays: number): Tiingo1mBar[] {
   if (!bars.length) return [];
-  const cutoffSec = Math.floor(Date.now() / 1000) - rangeDays * 86400;
+  const days = Math.max(1, Math.floor(rangeDays));
+  const cutoffSec = Math.floor(Date.now() / 1000) - days * 86400;
   return bars.filter((b) => b.time >= cutoffSec);
 }
 
@@ -775,14 +779,16 @@ async function upstreamTiingo1mBarsWindow(
  */
 export async function fetchTiingo1mBars(
   finsepaSymbol: string,
-  opts?: { rangeDays?: 1 | 5; timeoutMs?: number },
+  opts?: { rangeDays?: number; timeoutMs?: number } & EquityProviderRoutingOptions,
 ): Promise<{ bars: Tiingo1mBar[]; stale: boolean }> {
-  const tiingo = tiingoSymbolForEquity(finsepaSymbol);
+  const tiingo = tiingoSymbolForEquity(finsepaSymbol, {
+    assetClass: opts?.assetClass,
+  });
   if (!tiingo) return { bars: [], stale: false };
   const key = getTiingoApiKey();
   if (!key) return { bars: [], stale: false };
 
-  const rangeDays = opts?.rangeDays ?? 5;
+  const rangeDays = Math.max(1, Math.floor(opts?.rangeDays ?? 5));
   const softKey = tiingo;
   const lastGoodKey = `bars|${tiingo}|${rangeDays}`;
   const soft = barsSoftCache.get(softKey);
@@ -837,9 +843,17 @@ export async function fetchTiingo1mBars(
   const promise = withConcurrency(async () => {
     const wantStart = ymdDaysAgo(rangeDays);
     const prior = soft?.bars ?? [];
-    // Incremental: only re-fetch from the last stored bar's calendar day (covers forming minutes).
+    const priorCoversWantStart =
+      prior.length > 0 &&
+      (soft?.rangeDays ?? 0) >= rangeDays &&
+      ymdFromUnixSec(prior[0]!.time) <= wantStart;
+    // Incremental tip refresh only when soft already spans the requested lookback.
+    // Otherwise a prior short window (e.g. tip path rangeDays=5) would never backfill
+    // older sessions needed for 5D (lookback expands to ≥7–8 calendar days).
     const incremental =
-      prior.length > 0 ? ymdFromUnixSec(prior[prior.length - 1]!.time) : null;
+      priorCoversWantStart && prior.length > 0
+        ? ymdFromUnixSec(prior[prior.length - 1]!.time)
+        : null;
     const fetchStart = incremental && incremental >= wantStart ? incremental : wantStart;
 
     let fetched = await upstreamTiingo1mBarsWindow(tiingo, fetchStart, key, timeoutMs);

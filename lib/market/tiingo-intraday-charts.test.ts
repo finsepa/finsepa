@@ -36,6 +36,13 @@ describe("shouldUseTiingoIntradayCharts", () => {
     process.env.LIVE_TIP_PROVIDER = "yahoo";
     assert.equal(shouldUseTiingoIntradayCharts("AAPL"), false);
   });
+
+  it("is false for Finsepa crypto-catalog bare tickers even when tip=tiingo", () => {
+    process.env.LIVE_TIP_PROVIDER = "tiingo";
+    for (const sym of ["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE", "AVAX", "LINK"]) {
+      assert.equal(shouldUseTiingoIntradayCharts(sym), false, sym);
+    }
+  });
 });
 
 describe("Tiingo shared bars → candles", () => {

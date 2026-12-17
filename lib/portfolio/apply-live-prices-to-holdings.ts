@@ -8,7 +8,8 @@ export function applyLivePricesToHoldings(
   let changed = false;
   const next = holdings.map((h) => {
     const p = prices[h.symbol.trim().toUpperCase()];
-    if (p == null) return h;
+    // Missing / non-positive must never silently become $0 market value.
+    if (p == null || !Number.isFinite(p) || p <= 0) return h;
     const currentValue = h.shares * p;
     if (h.marketPrice === p && h.currentValue === currentValue) return h;
     changed = true;

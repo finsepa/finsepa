@@ -58,6 +58,12 @@ import {
 
 import { ChartSkeleton } from "@/components/ui/chart-skeleton";
 import { pinCryptoRangeTipToLive } from "@/lib/chart/crypto-range-live-tip";
+import {
+  applyChartPointsIfCurrent,
+  buildChartRequestIdentity,
+  chartPointsMatchSessionYmd,
+  shouldAcceptLiveSpotForChartTail,
+} from "@/lib/chart/chart-request-identity";
 import { fetchChartJsonCached, prefetchChartJsonWhenIdle } from "@/lib/chart/client-chart-json-cache";
 import { computeChartHeaderMetrics } from "@/components/chart/chart-display-metrics";
 import {
@@ -247,13 +253,6 @@ type RangeChartPriceBadge = {
   anchor: "start" | "center" | "baseline";
 };
 
-/**
- * Tickers whose stale SSR 1D seed should be hidden behind a skeleton until the authoritative
- * no-store refetch resolves — avoids a ~1s flash of the smoothed prior-session chart on open.
- * Intentionally scoped to reference live tickers (not necessarily every allowlist member).
- */
-const SKELETON_ON_1D_REFRESH_TICKERS = new Set(["AAPL", "NVDA", "GOOGL"]);
-
 /** Client reuse window per range — live-ish ranges go stale faster. */
 function chartRangeCacheTtlMs(range: StockChartRange): number {
   if (range === "1D") return 15_000;
@@ -263,6 +262,7 @@ function chartRangeCacheTtlMs(range: StockChartRange): number {
 
 /** How long an older response may still paint instantly while it refreshes in the background. */
 function chartRangeCacheStaleMs(range: StockChartRange): number {
+  // Forming 1D never uses stale-while-revalidate (see fetch `allowStale: false`).
   if (range === "1D") return 15_000;
   if (range === "5D") return 5 * 60_000;
   return 15 * 60_000;
@@ -281,21 +281,50 @@ type Stock1DChartJson = { points?: StockChartPoint[]; liveSessionMinute?: boolea
 
 /** Shorter than the 1D poll interval so each poll cycle still gets a fresh response. */
 const SHARED_1D_CHART_TTL_MS = 20_000;
-const shared1DChartResponses = new Map<string, { at: number; promise: Promise<Stock1DChartJson | null> }>();
+const shared1DChartResponses = new Map<
+  string,
+  { at: number; promise: Promise<Stock1DChartJson | null>; consumers: number }
+>();
 
 /**
  * The stock page mounts the visible 1D chart and an offscreen header 1D chart for the same URL;
  * share one in-flight/recent response so both don't each hit the provider-backed route.
+ * Do not Abort shared fetches — consumers filter by request generation when applying.
+ * Failed/null responses are not retained — a transient 401/5xx must not poison dual mounts.
  */
 function fetchShared1DChartJson(path: string): Promise<Stock1DChartJson | null> {
   const now = Date.now();
   const hit = shared1DChartResponses.get(path);
-  if (hit && now - hit.at < SHARED_1D_CHART_TTL_MS) return hit.promise;
-  const promise = fetch(path, { credentials: "include", cache: "no-store" })
+  if (hit && now - hit.at < SHARED_1D_CHART_TTL_MS) {
+    hit.consumers += 1;
+    return hit.promise.finally(() => {
+      hit.consumers = Math.max(0, hit.consumers - 1);
+    });
+  }
+  const entry = {
+    at: now,
+    consumers: 1,
+    promise: Promise.resolve(null as Stock1DChartJson | null),
+  };
+  entry.promise = fetch(path, { credentials: "include", cache: "no-store" })
     .then(async (res) => (res.ok ? ((await res.json()) as Stock1DChartJson) : null))
-    .catch(() => null);
-  shared1DChartResponses.set(path, { at: now, promise });
-  return promise;
+    .catch(() => null)
+    .then((json) => {
+      const points = json && Array.isArray(json.points) ? json.points : null;
+      if (!points?.length) {
+        // Drop failed/empty entries so the next consumer starts a real request.
+        if (shared1DChartResponses.get(path) === entry) {
+          shared1DChartResponses.delete(path);
+        }
+        return json;
+      }
+      return json;
+    })
+    .finally(() => {
+      entry.consumers = Math.max(0, entry.consumers - 1);
+    });
+  shared1DChartResponses.set(path, entry);
+  return entry.promise;
 }
 
 function resolveInitialLiveSessionMinute(
@@ -310,16 +339,6 @@ function resolveInitialLiveSessionMinute(
     return true;
   }
   return false;
-}
-
-/** Live 1D: server returns the full session — replace stale SSR/client state on refresh. */
-function applyStockChartApiPoints(
-  prev: readonly StockChartPoint[],
-  next: readonly StockChartPoint[],
-  _liveSessionMinute1D: boolean,
-): StockChartPoint[] {
-  if (!next.length) return [...prev];
-  return [...next];
 }
 
 const RANGE_PRICE_BADGE_CLASS =
@@ -1180,6 +1199,8 @@ export function PriceChart({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const initialConsumedRef = useRef(false);
+  /** Latest-request-wins for chart JSON loads and live polls. */
+  const chartRequestGenRef = useRef(0);
   const wrapRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Baseline"> | ISeriesApi<"Area"> | null>(null);
@@ -1333,6 +1354,15 @@ export function PriceChart({
       series === "price" &&
       isCryptoLive1DSymbol(symbol)
     ) {
+      const last = chartSourcePoints[chartSourcePoints.length - 1];
+      if (
+        !shouldAcceptLiveSpotForChartTail({
+          liveQuotedAtSec,
+          lastPointTimeSec: last?.time,
+        })
+      ) {
+        return chartSourcePoints;
+      }
       return pinCryptoLive1DChartTip(chartSourcePoints, liveSpotUsd, liveQuotedAtSec);
     }
     if (kind === "crypto" && range !== "1D" && !holdingsStyle && series === "price") {
@@ -1362,10 +1392,28 @@ export function PriceChart({
       liveSessionMinute &&
       series === "price"
     ) {
+      const last = chartSourcePoints[chartSourcePoints.length - 1];
+      const acceptLive = shouldAcceptLiveSpotForChartTail({
+        liveQuotedAtSec,
+        lastPointTimeSec: last?.time,
+      });
       if (usesStock1DLiveWsMinutePipeline(symbol, now)) {
         return pinLiveWsMinuteChartTail(
           chartSourcePoints,
-          liveSpotUsd,
+          acceptLive ? liveSpotUsd : null,
+          now,
+          STOCK_1D_LIVE_SESSION_TZ,
+          liveQuotedAtSec,
+        );
+      }
+      // tip=tiingo RTH forming — same last-bar pin as WS; header + chart share accepted tip.
+      if (
+        usesStock1DLiveTiingoRthChart(symbol, now) ||
+        usesStock1DLiveFormingSessionChart(symbol, now)
+      ) {
+        return pinLiveWsMinuteChartTail(
+          chartSourcePoints,
+          acceptLive ? liveSpotUsd : null,
           now,
           STOCK_1D_LIVE_SESSION_TZ,
           liveQuotedAtSec,
@@ -1374,7 +1422,7 @@ export function PriceChart({
       if (usesStock1DLiveWsPostMarketChart(symbol, now)) {
         return pinLiveWsPostMarketChartTail(
           chartSourcePoints,
-          liveSpotUsd,
+          acceptLive ? liveSpotUsd : null,
           now,
           STOCK_1D_LIVE_SESSION_TZ,
           livePostMarketTailTimeUnix,
@@ -1403,9 +1451,16 @@ export function PriceChart({
     if (!shouldUseStock1DLiveSessionChart(kind, range, chartSourcePoints, holdingsStyle)) {
       return chartSourcePoints;
     }
+    const lastSrc = chartSourcePoints[chartSourcePoints.length - 1];
+    const spotForPin = shouldAcceptLiveSpotForChartTail({
+      liveQuotedAtSec,
+      lastPointTimeSec: lastSrc?.time,
+    })
+      ? liveSpotUsd
+      : null;
     const prepared = prepareStock1DLiveSessionChartPoints(
       chartSourcePoints,
-      liveSpotUsd,
+      spotForPin,
       STOCK_1D_LIVE_SESSION_TZ,
       now,
       undefined,
@@ -1415,7 +1470,7 @@ export function PriceChart({
     if (prepared.length) {
       return pinLiveSessionChartPointsToSpot(
         prepared,
-        liveSpotUsd,
+        spotForPin,
         now,
         liveSessionChartOptions,
       );
@@ -2187,6 +2242,10 @@ export function PriceChart({
     clearPinnedHoverKeyRef.current();
     restoreTipPriceLineChromeRef.current();
   }, [clearMobileOverviewCrosshairDom]);
+  const clearOverviewHoverRef = useRef(clearOverviewHover);
+  clearOverviewHoverRef.current = clearOverviewHover;
+  const clearMobileOverviewCrosshairDomRef = useRef(clearMobileOverviewCrosshairDom);
+  clearMobileOverviewCrosshairDomRef.current = clearMobileOverviewCrosshairDom;
 
   // Allow SSR/session seed only once per asset — range switches must fetch + skeleton (no stale 24H flash).
   useLayoutEffect(() => {
@@ -3188,10 +3247,12 @@ export function PriceChart({
   }, [kind, series]);
 
   /**
-   * Range/series switches: drop the previous sparkline before paint and show skeleton.
-   * A post-paint `useEffect` left one frame (plus a 300ms opacity fade) of the old series.
+   * Range/series/symbol switches only: drop the previous sparkline before paint and show skeleton.
+   * Deps are chart identity only — never liveSpot / parent re-renders / stable callback identity.
+   * Bump request generation so in-flight responses from the prior identity cannot apply.
    */
   useLayoutEffect(() => {
+    chartRequestGenRef.current += 1;
     if (skeletonRevealRafRef.current) {
       cancelAnimationFrame(skeletonRevealRafRef.current);
       skeletonRevealRafRef.current = 0;
@@ -3204,8 +3265,8 @@ export function PriceChart({
     setPeriodAxisLabelsGuarded([]);
     setHoverPriceGuarded(null);
     setHoverTimeUnixGuarded(null);
-    clearOverviewHover();
-    clearMobileOverviewCrosshairDom();
+    clearOverviewHoverRef.current();
+    clearMobileOverviewCrosshairDomRef.current();
     commitRangePriceBadge(setRangeOpenBadge, null);
     commitRangePriceBadge(setRangeHighBadge, null);
     commitRangePriceBadge(setRangePriorCloseBadge, null);
@@ -3220,12 +3281,32 @@ export function PriceChart({
     } catch {
       /* chart may not exist yet */
     }
-  }, [kind, symbol, range, series, chartDataCadence, clearOverviewHover, clearMobileOverviewCrosshairDom]);
-
-  // Fetch
+    // Intentionally omit clear* callbacks — use refs so live updates cannot retrigger a full clear.
+  }, [kind, symbol, range, series, chartDataCadence]);
+  // Fetch — latest-request-wins via chartRequestGenRef; AbortController for dedicated fetches.
   useEffect(() => {
-    let mounted = true;
+    const gen = ++chartRequestGenRef.current;
+    const ac = new AbortController();
+    const isCurrent = () => !ac.signal.aborted && chartRequestGenRef.current === gen;
+
     async function load() {
+      const now = new Date();
+      const formingSession =
+        kind === "stock" &&
+        range === "1D" &&
+        series === "price" &&
+        !holdingsStyle &&
+        usesStock1DLiveFormingSessionChart(symbol, now);
+      const todayYmd = usSessionYmdFromUnixSeconds(Math.floor(now.getTime() / 1000));
+      // Identity used for session validation (Phase 2.1 canonical id).
+      void buildChartRequestIdentity({
+        kind,
+        symbol,
+        range,
+        series,
+        sessionYmd: formingSession ? todayYmd : null,
+      });
+
       if (
         series === "price" &&
         initialChart &&
@@ -3234,60 +3315,54 @@ export function PriceChart({
         !initialConsumedRef.current
       ) {
         initialConsumedRef.current = true;
+        if (!isCurrent()) return;
         setPeriodAxisLabelsGuarded([]);
         setHoverPriceGuarded(null);
         setHoverTimeUnixGuarded(null);
 
-        const now = new Date();
         const regularSession = getUsEquityMarketSession(now) === "regular";
+        const ssrSessionOk =
+          !formingSession ||
+          chartPointsMatchSessionYmd(initialChart.points, todayYmd, usSessionYmdFromUnixSeconds);
         const ssrLive1DReady =
-          initialChart.points.length >= 2 && initialChart.liveSessionMinute === true;
-        // Live reference tickers (AAPL/NVDA/SPY/QQQ) always refetch 1D when not in the regular
-        // WS session — the no-store API is authoritative and replaces any stale SSR/RSC payload
-        // (post + closed + pre-market). Non-allowlist keep the prior-session SSR when present.
+          initialChart.points.length >= 2 &&
+          initialChart.liveSessionMinute === true &&
+          ssrSessionOk;
         const referenceTicker = kind === "stock" && isStock1DLiveMinuteChartTicker(symbol);
         const shouldRefresh1DChart =
           kind === "stock" &&
           range === "1D" &&
           series === "price" &&
           !holdingsStyle &&
-          (regularSession
-            ? // RTH price 1D API is no-store and serves today — replace prior-session SSR seed.
-              !ssrLive1DReady
-            : referenceTicker ||
-              usesStock1DLiveWsPostMarketChart(symbol, now) ||
-              usesStock1DLiveTiingoRthChart(symbol, now) ||
-              !(
-                initialChart.liveSessionMinute === false &&
-                initialChart.points.length > 0
-              ));
+          (formingSession ||
+            (regularSession
+              ? !ssrLive1DReady
+              : referenceTicker ||
+                usesStock1DLiveWsPostMarketChart(symbol, now) ||
+                usesStock1DLiveTiingoRthChart(symbol, now) ||
+                !(
+                  initialChart.liveSessionMinute === false &&
+                  initialChart.points.length > 0
+                )));
 
-        // AAPL/NVDA outside the regular session: the SSR seed is a smoothed prior-session payload that
-        // gets replaced ~1s later by the authoritative no-store refetch. Skip painting that seed and
-        // keep the skeleton until the refetch resolves so the old chart never flashes.
-        const deferSeedForSkeleton =
-          shouldRefresh1DChart &&
-          !regularSession &&
-          SKELETON_ON_1D_REFRESH_TICKERS.has(symbol.trim().toUpperCase());
-
-        if (initialChart.liveSessionMinute != null) {
+        if (initialChart.liveSessionMinute != null && isCurrent()) {
           setLiveSessionMinute(initialChart.liveSessionMinute);
         }
 
-        // Live crypto 24H (and stock 1D refreshes): keep skeleton and prefer network over SSR seed
-        // when switching back from 5D/YTD/… — painting the seed here flashed yesterday’s line.
+        // Prefer network whenever forming / refresh required — never paint a mismatched SSR seed.
+        // Applies to all tickers (no AAPL/NVDA/GOOGL-only skeleton exceptions).
         const preferNetworkOverSeed =
-          deferSeedForSkeleton ||
-          (kind === "crypto" && range === "1D") ||
-          shouldRefresh1DChart;
+          (kind === "crypto" && range === "1D") || shouldRefresh1DChart || formingSession;
 
         if (preferNetworkOverSeed) {
+          if (!isCurrent()) return;
           setShowSkeleton(true);
           setLoading(true);
           setReady(false);
           readyRef.current = false;
           setPoints([]);
         } else {
+          if (!isCurrent()) return;
           setShowSkeleton(true);
           setLoading(true);
           setReady(false);
@@ -3307,7 +3382,7 @@ export function PriceChart({
                 : `/api/stocks/${encodeURIComponent(symbol)}/chart?range=1D&series=${encodeURIComponent(series)}`;
             let json: { points?: StockChartPoint[]; liveSessionMinute?: boolean } | null = null;
             if (kind === "crypto") {
-              const res = await fetch(path, { credentials: "include" });
+              const res = await fetch(path, { credentials: "include", signal: ac.signal });
               if (res.ok) {
                 json = (await res.json()) as {
                   points?: StockChartPoint[];
@@ -3317,46 +3392,49 @@ export function PriceChart({
             } else {
               json = await fetchShared1DChartJson(path);
             }
-            if (json && mounted) {
-              const nextPoints = Array.isArray(json.points) ? json.points : [];
-              if (process.env.NODE_ENV === "development" && referenceTicker) {
-                const first = nextPoints[0];
-                const last = nextPoints[nextPoints.length - 1];
-                const iso = (t: number | undefined) =>
-                  typeof t === "number" && Number.isFinite(t)
-                    ? new Date(t * 1000).toISOString()
-                    : null;
-                console.info("[price-chart 1D refetch]", symbol, {
-                  session: getUsEquityMarketSession(now),
-                  receivedCount: nextPoints.length,
-                  firstPointTime: iso(first?.time),
-                  lastPointTime: iso(last?.time),
-                  sessionDate: first?.sessionDate ?? null,
-                });
+            if (json && isCurrent()) {
+              let nextPoints = Array.isArray(json.points) ? json.points : [];
+              if (
+                formingSession &&
+                nextPoints.length &&
+                !chartPointsMatchSessionYmd(nextPoints, todayYmd, usSessionYmdFromUnixSeconds)
+              ) {
+                // Prior-session payload while forming — refuse to paint.
+                nextPoints = [];
               }
-              if (nextPoints.length) {
+              const applied = applyChartPointsIfCurrent({
+                generation: gen,
+                currentGeneration: chartRequestGenRef.current,
+                prev: [],
+                next: nextPoints,
+                keepPrevOnEmpty: false,
+              });
+              if (applied && applied.length) {
                 gotFreshPoints = true;
-                // Full replace — never merge API 1D points with prior/SSR state.
-                setPoints(() =>
-                  applyStockChartApiPoints(
-                    [],
-                    nextPoints,
-                    kind === "stock" &&
-                      range === "1D" &&
-                      !holdingsStyle &&
-                      liveSessionMinuteRef.current,
-                  ),
-                );
+                setPoints(applied);
               }
               if (typeof json.liveSessionMinute === "boolean") {
                 setLiveSessionMinute(json.liveSessionMinute);
               }
             }
           } catch {
-            /* fall back to SSR seed below */
+            /* network error — may fall back to session-matching SSR below */
           } finally {
-            if (mounted) {
-              if (!gotFreshPoints) setPoints(initialChart.points);
+            if (isCurrent()) {
+              if (!gotFreshPoints) {
+                // Last-known-good only when SSR matches the forming session.
+                // Prior-session seeds stay suppressed (empty + no flash of wrong day).
+                const ssrOk =
+                  !formingSession ||
+                  chartPointsMatchSessionYmd(
+                    initialChart.points,
+                    todayYmd,
+                    usSessionYmdFromUnixSeconds,
+                  );
+                if (ssrOk && initialChart.points.length) {
+                  setPoints(initialChart.points);
+                }
+              }
               setLoading(false);
               setReady(true);
               readyRef.current = true;
@@ -3366,12 +3444,13 @@ export function PriceChart({
         return;
       }
 
+      if (!isCurrent()) return;
       setLoading(true);
       setPeriodAxisLabelsGuarded([]);
       setHoverPriceGuarded(null);
       setHoverTimeUnixGuarded(null);
-      setReady(false); readyRef.current = false;
-      // Clear immediately so we never setData/fit prior-range dense bars (BTC 24H) under the new range.
+      setReady(false);
+      readyRef.current = false;
       setPoints([]);
       const dailyCadence = chartDataCadence === "daily";
       const cacheKey =
@@ -3381,10 +3460,11 @@ export function PriceChart({
       if (cacheKey) {
         const cached = readSuperinvestorHoldingChartCache(cacheKey);
         if (cached?.length) {
-          if (!mounted) return;
+          if (!isCurrent()) return;
           setPoints(cached);
           setLoading(false);
-          setReady(true); readyRef.current = true;
+          setReady(true);
+          readyRef.current = true;
           return;
         }
       }
@@ -3393,49 +3473,63 @@ export function PriceChart({
         kind === "stock"
           ? `/api/stocks/${encodeURIComponent(symbol)}/chart?range=${encodeURIComponent(range)}&series=${encodeURIComponent(series)}${cadenceQ}`
           : chartApiPath("crypto", symbol, range, series);
+      const disallowStale =
+        (kind === "stock" && range === "1D" && formingSession) ||
+        (kind === "crypto" && range === "1D");
       try {
         const json = await fetchChartJsonCached<{
           points?: StockChartPoint[];
           liveSessionMinute?: boolean;
-        }>(path, chartRangeCacheTtlMs(range), chartRangeCacheStaleMs(range));
+        }>(path, chartRangeCacheTtlMs(range), chartRangeCacheStaleMs(range), {
+          signal: ac.signal,
+          allowStale: !disallowStale,
+        });
+        if (!isCurrent()) return;
         if (!json) {
-          if (!mounted) return;
           setPoints([]);
           setLoading(false);
-          setReady(true); readyRef.current = true;
+          setReady(true);
+          readyRef.current = true;
           return;
         }
-        if (!mounted) return;
-        const nextPoints = Array.isArray(json.points) ? json.points : [];
+        let nextPoints = Array.isArray(json.points) ? json.points : [];
+        if (
+          formingSession &&
+          nextPoints.length &&
+          !chartPointsMatchSessionYmd(nextPoints, todayYmd, usSessionYmdFromUnixSeconds)
+        ) {
+          // Prior-session payload while forming — refuse to paint.
+          nextPoints = [];
+        }
         if (typeof json.liveSessionMinute === "boolean") {
           setLiveSessionMinute(json.liveSessionMinute);
         }
         if (cacheKey && nextPoints.length) writeSuperinvestorHoldingChartCache(cacheKey, nextPoints);
-        if (nextPoints.length) {
-          setPoints((prev) =>
-            applyStockChartApiPoints(
-              prev,
-              nextPoints,
-              kind === "stock" && range === "1D" && !holdingsStyle && liveSessionMinuteRef.current,
-            ),
-          );
-        } else {
-          setPoints((prev) => (prev.length ? prev : nextPoints));
-        }
+        const applied = applyChartPointsIfCurrent({
+          generation: gen,
+          currentGeneration: chartRequestGenRef.current,
+          prev: [],
+          next: nextPoints,
+          keepPrevOnEmpty: false,
+        });
+        if (applied) setPoints(applied);
         setLoading(false);
-        setReady(true); readyRef.current = true;
+        setReady(true);
+        readyRef.current = true;
       } catch {
-        if (!mounted) return;
+        if (!isCurrent()) return;
+        if (ac.signal.aborted) return;
         setPoints([]);
         setLoading(false);
-        setReady(true); readyRef.current = true;
+        setReady(true);
+        readyRef.current = true;
       }
     }
     void load();
     return () => {
-      mounted = false;
+      ac.abort();
     };
-  }, [kind, symbol, range, series, initialChart, chartDataCadence]);
+  }, [kind, symbol, range, series, initialChart, chartDataCadence, holdingsStyle]);
 
   // After the visible range is up, warm the other ranges so switching is near-instant.
   useEffect(() => {
@@ -3452,6 +3546,7 @@ export function PriceChart({
     if (holdingsStyle || kind !== "stock" || range !== "1D" || screenshotPreviewMode) return;
     if (series !== "price") return;
     if (!liveSessionMinute || getUsEquityMarketSession(new Date()) !== "regular") return;
+    const pollGen = chartRequestGenRef.current;
     let cancelled = false;
     const pollMs = STOCK_1D_LIVE_CHART_POLL_MS;
     const hasSsr1DSeed =
@@ -3460,19 +3555,27 @@ export function PriceChart({
       initialChart.points.length >= 2;
 
     const poll = async () => {
-      if (document.hidden) return;
+      if (document.hidden || cancelled) return;
+      if (chartRequestGenRef.current !== pollGen) return;
       const path = `/api/stocks/${encodeURIComponent(symbol)}/chart?range=1D&series=${encodeURIComponent(series)}`;
       try {
         const json = await fetchShared1DChartJson(path);
-        if (!json || cancelled) return;
+        if (!json || cancelled || chartRequestGenRef.current !== pollGen) return;
         const next = Array.isArray(json.points) ? json.points : [];
-        if (typeof json.liveSessionMinute === "boolean" && !cancelled) {
+        if (typeof json.liveSessionMinute === "boolean") {
           setLiveSessionMinute(json.liveSessionMinute);
         }
-        if (next.length && !cancelled) {
-          setPoints((prev) =>
-            applyStockChartApiPoints(prev, next, liveSessionMinuteRef.current),
-          );
+        if (next.length) {
+          setPoints((prev) => {
+            const applied = applyChartPointsIfCurrent({
+              generation: pollGen,
+              currentGeneration: chartRequestGenRef.current,
+              prev,
+              next,
+              keepPrevOnEmpty: true,
+            });
+            return applied ?? prev;
+          });
         }
       } catch {
         /* ignore */
@@ -3480,7 +3583,6 @@ export function PriceChart({
     };
     let id: number;
     if (hasSsr1DSeed) {
-      // P1-1: SSR chart seed — defer first poll to cache TTL (P1-2 aligned interval).
       id = window.setInterval(() => void poll(), pollMs);
     } else {
       void poll();
@@ -3502,19 +3604,30 @@ export function PriceChart({
     if (holdingsStyle || kind !== "stock" || range !== "1D" || screenshotPreviewMode) return;
     if (series !== "price") return;
     if (!usesStock1DMultiSessionChart(symbol)) return;
+    const pollGen = chartRequestGenRef.current;
     let cancelled = false;
     const poll = async () => {
-      if (document.hidden) return;
+      if (document.hidden || cancelled) return;
+      if (chartRequestGenRef.current !== pollGen) return;
       const path = `/api/stocks/${encodeURIComponent(symbol)}/chart?range=1D&series=${encodeURIComponent(series)}`;
       try {
         const json = await fetchShared1DChartJson(path);
-        if (!json || cancelled) return;
+        if (!json || cancelled || chartRequestGenRef.current !== pollGen) return;
         const next = Array.isArray(json.points) ? json.points : [];
-        if (typeof json.liveSessionMinute === "boolean" && !cancelled) {
+        if (typeof json.liveSessionMinute === "boolean") {
           setLiveSessionMinute(json.liveSessionMinute);
         }
-        if (next.length && !cancelled) {
-          setPoints((prev) => applyStockChartApiPoints(prev, next, false));
+        if (next.length) {
+          setPoints((prev) => {
+            const applied = applyChartPointsIfCurrent({
+              generation: pollGen,
+              currentGeneration: chartRequestGenRef.current,
+              prev,
+              next,
+              keepPrevOnEmpty: true,
+            });
+            return applied ?? prev;
+          });
         }
       } catch {
         /* ignore */
@@ -3538,26 +3651,26 @@ export function PriceChart({
   useEffect(() => {
     if (holdingsStyle || kind !== "crypto" || range !== "1D" || screenshotPreviewMode) return;
     if (!isCryptoLive1DSymbol(symbol)) return;
+    const pollGen = chartRequestGenRef.current;
     let cancelled = false;
     const poll = async () => {
-      if (document.hidden) return;
+      if (document.hidden || cancelled) return;
+      if (chartRequestGenRef.current !== pollGen) return;
       const path = `/api/crypto/${encodeURIComponent(symbol)}/chart?range=1D&series=${encodeURIComponent(series)}`;
       try {
         const res = await fetch(path, { credentials: "include", cache: "no-store" });
-        if (!res.ok || cancelled) return;
+        if (!res.ok || cancelled || chartRequestGenRef.current !== pollGen) return;
         const json = (await res.json()) as { points?: StockChartPoint[] };
         const next = Array.isArray(json.points) ? json.points : [];
-        if (next.length && !cancelled) {
-          if (process.env.NODE_ENV === "development") {
-            const first = next[0];
-            const last = next[next.length - 1];
-            console.info("[crypto-chart 1D poll]", symbol, {
-              pointCount: next.length,
-              firstPointTime: first ? new Date(first.time * 1000).toISOString() : null,
-              lastPointTime: last ? new Date(last.time * 1000).toISOString() : null,
-            });
-          }
-          setPoints(() => applyStockChartApiPoints([], next, false));
+        if (next.length) {
+          const applied = applyChartPointsIfCurrent({
+            generation: pollGen,
+            currentGeneration: chartRequestGenRef.current,
+            prev: [],
+            next,
+            keepPrevOnEmpty: false,
+          });
+          if (applied) setPoints(applied);
         }
       } catch {
         /* ignore */

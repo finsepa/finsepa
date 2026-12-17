@@ -1,10 +1,6 @@
 "use client";
 
-import { resolveFsColor } from "@/lib/theme/resolve-fs-color";
-import { useId } from "react";
-
 import { cn } from "@/lib/utils";
-
 
 type ChartSkeletonProps = {
   className?: string;
@@ -48,12 +44,10 @@ function SparklineChartSkeleton({
   className,
   heightPx,
   fill,
-  areaGradId,
 }: {
   className?: string;
   heightPx: number;
   fill?: boolean;
-  areaGradId: string;
 }) {
   return (
     <div
@@ -73,13 +67,11 @@ function SparklineChartSkeleton({
           preserveAspectRatio="none"
           aria-hidden
         >
-          <defs>
-            <linearGradient id={areaGradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" style={{ stopColor: "var(--fs-fg)", stopOpacity: 0.07 }} />
-              <stop offset="100%" style={{ stopColor: "var(--fs-fg)", stopOpacity: 0 }} />
-            </linearGradient>
-          </defs>
-          <path d={SPARK_AREA_PATH} fill={`url(#${areaGradId})`} />
+          {/* No url(#id) gradients — useId() IDs diverge under SSR/client tree skew and hydrate-mismatch. */}
+          <path
+            d={SPARK_AREA_PATH}
+            style={{ fill: "color-mix(in srgb, var(--fs-fg) 7%, transparent)" }}
+          />
           <path
             d={SPARK_LINE_PATH}
             fill="none"
@@ -247,18 +239,8 @@ export function ChartSkeleton({
   fill,
   variant = "detailed",
 }: ChartSkeletonProps) {
-  const gradId = `chartSkeletonArea-${useId().replace(/:/g, "")}`;
-  const sparkAreaId = `chartSkeletonSpark-${useId().replace(/:/g, "")}`;
-
   if (variant === "minimal") {
-    return (
-      <SparklineChartSkeleton
-        className={className}
-        heightPx={heightPx}
-        fill={fill}
-        areaGradId={sparkAreaId}
-      />
-    );
+    return <SparklineChartSkeleton className={className} heightPx={heightPx} fill={fill} />;
   }
 
   return (
@@ -291,21 +273,14 @@ export function ChartSkeleton({
               preserveAspectRatio="none"
               aria-hidden
             >
-              <defs>
-                <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={resolveFsColor("--fs-accent")} stopOpacity="0.2" />
-                  <stop offset="100%" stopColor={resolveFsColor("--fs-accent")} stopOpacity="0" />
-                </linearGradient>
-              </defs>
               <path
                 d="M 0,78 C 55,72 95,58 140,52 C 185,46 230,28 280,22 C 320,17 360,18 400,12 L 400,108 L 0,108 Z"
-                fill={`url(#${gradId})`}
+                style={{ fill: "color-mix(in srgb, var(--fs-accent) 12%, transparent)" }}
               />
               <path
                 d="M 0,78 C 55,72 95,58 140,52 C 185,46 230,28 280,22 C 320,17 360,18 400,12"
                 fill="none"
-                stroke={resolveFsColor("--fs-accent")}
-                strokeOpacity="0.35"
+                style={{ stroke: "color-mix(in srgb, var(--fs-accent) 35%, transparent)" }}
                 strokeWidth="2"
                 strokeLinecap="round"
                 vectorEffect="non-scaling-stroke"

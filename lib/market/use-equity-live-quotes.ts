@@ -1,12 +1,20 @@
 "use client";
 
-import { useEffect, useId, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore, type RefObject } from "react";
 
 import {
   equityLiveQuotesFromPayload,
+  findEquityLiveQuote,
   type EquityLiveQuote,
   type EquityLiveQuotesPayload,
 } from "@/lib/market/equity-live-quotes-shared";
+import {
+  acceptLiveQuote,
+  acceptedFromEquityLiveQuote,
+  type AcceptedLiveQuote,
+  type LiveQuoteCandidate,
+  type LiveQuoteChannel,
+} from "@/lib/market/live-quote-acceptance";
 import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 
 /** Align with tip TTL / crypto poll cadence. Active asset pages keep their own intervals. */
@@ -22,13 +30,20 @@ function equityLiveQuotesPollMs(now: Date = new Date()): number {
 
 type Snapshot = Record<string, EquityLiveQuote> | null;
 
+/** Lower = higher priority in the shared tip batch under the 80 cap. */
+export type EquityLiveQuoteSubscriberPriority = 0 | 1 | 2 | 3;
+
 type SubscriberState = {
   symbolsKey: string;
   /** False when the mounting surface is off-screen — still registered, but not polled. */
   active: boolean;
+  /** 0 active asset · 1 portfolio · 2 watchlist · 3 markets/screener fill */
+  priority: EquityLiveQuoteSubscriberPriority;
 };
 
 let snapshot: Snapshot = null;
+/** Channel-aware accepted quotes — regular_live is mirrored into `snapshot` for existing consumers. */
+const acceptedByChannel = new Map<string, AcceptedLiveQuote>();
 let lastFetchedAtMs = 0;
 let inflight: Promise<void> | null = null;
 let timer: number | null = null;
@@ -37,15 +52,74 @@ const subscriberState = new Map<string, SubscriberState>();
 let mergedSymbolsQuery = "";
 const listeners = new Set<() => void>();
 
+function channelKey(canonicalId: string, channel: LiveQuoteChannel): string {
+  return `${canonicalId}|${channel}`;
+}
+
 function emit() {
   for (const l of listeners) l();
+}
+
+function mirrorRegularLiveIntoSnapshot(quote: AcceptedLiveQuote) {
+  if (quote.channel !== "regular_live") return;
+  const next: Record<string, EquityLiveQuote> = { ...(snapshot ?? {}) };
+  next[quote.symbol] = {
+    price: quote.price,
+    previousClose: quote.previousClose,
+    source: quote.source,
+    stale: quote.stale,
+    quotedAtSec: quote.quotedAtSec,
+  };
+  snapshot = next;
+}
+
+/**
+ * Ingest a single quote (e.g. asset-page `/live-price` poll) into the shared store.
+ * Returns the accepted quote when applied; null when rejected.
+ */
+export function ingestEquityLiveQuote(candidate: LiveQuoteCandidate): AcceptedLiveQuote | null {
+  const probe = acceptLiveQuote(null, candidate);
+  if (!probe.ok) return null;
+  const key = channelKey(probe.quote.canonicalId, candidate.channel);
+  const prior = acceptedByChannel.get(key) ?? null;
+  const merged = acceptLiveQuote(prior, candidate);
+  if (!merged.ok) return null;
+  acceptedByChannel.set(key, merged.quote);
+  mirrorRegularLiveIntoSnapshot(merged.quote);
+  emit();
+  return merged.quote;
+}
+
+/** Read the latest accepted quote for a symbol+channel (default regular_live). */
+export function getAcceptedEquityLiveQuote(
+  symbol: string,
+  channel: LiveQuoteChannel = "regular_live",
+): AcceptedLiveQuote | null {
+  const raw = symbol.trim().toUpperCase();
+  if (!raw) return null;
+  for (const v of acceptedByChannel.values()) {
+    if (v.channel !== channel) continue;
+    if (v.symbol === raw) return v;
+  }
+  const fromSnap = findEquityLiveQuote(snapshot, raw);
+  return fromSnap ? acceptedFromEquityLiveQuote(raw, fromSnap, { channel }) : null;
+}
+
+/** Test helper — drop accepted + snapshot state. */
+export function clearEquityLiveQuotesStoreForTests() {
+  snapshot = null;
+  acceptedByChannel.clear();
+  lastFetchedAtMs = 0;
+  emit();
 }
 
 function rebuildMergedSymbolsQuery(): string {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const sub of subscriberState.values()) {
-    if (!sub.active || !sub.symbolsKey) continue;
+  const ordered = [...subscriberState.values()]
+    .filter((sub) => sub.active && sub.symbolsKey)
+    .sort((a, b) => a.priority - b.priority || a.symbolsKey.length - b.symbolsKey.length);
+  for (const sub of ordered) {
     for (const part of sub.symbolsKey.split(",")) {
       const s = part.trim().toUpperCase();
       if (!s || seen.has(s)) continue;
@@ -53,8 +127,8 @@ function rebuildMergedSymbolsQuery(): string {
       out.push(s);
     }
   }
-  out.sort();
-  return out.join(",");
+  // Cap URL size; server still re-prioritizes hubs → extras → allowlist → 80.
+  return out.slice(0, 200).join(",");
 }
 
 function anyActiveSubscriber(): boolean {
@@ -67,6 +141,54 @@ function anyActiveSubscriber(): boolean {
 function buildUrl(symbolsQuery: string): string {
   if (!symbolsQuery) return "/api/equities/live-quotes";
   return `/api/equities/live-quotes?symbols=${encodeURIComponent(symbolsQuery)}`;
+}
+
+function mergeBatchIntoStore(batch: Record<string, EquityLiveQuote>) {
+  let changed = false;
+  const nextSnap: Record<string, EquityLiveQuote> = { ...(snapshot ?? {}) };
+  for (const [sym, q] of Object.entries(batch)) {
+    const accepted = acceptedFromEquityLiveQuote(sym, q, { channel: "regular_live" });
+    if (!accepted) continue;
+    const key = channelKey(accepted.canonicalId, "regular_live");
+    const prior = acceptedByChannel.get(key) ?? null;
+    const decision = acceptLiveQuote(prior, {
+      symbol: sym,
+      assetClass: accepted.assetClass,
+      channel: "regular_live",
+      price: q.price,
+      previousClose: q.previousClose,
+      source: q.source,
+      stale: q.stale,
+      quotedAtSec: q.quotedAtSec,
+      currency: accepted.currency,
+    });
+    if (!decision.ok) {
+      // Keep prior in snapshot when batch print is older.
+      const keep = prior ?? acceptedFromEquityLiveQuote(sym, nextSnap[sym] ?? q);
+      if (keep) nextSnap[keep.symbol] = {
+        price: keep.price,
+        previousClose: keep.previousClose,
+        source: keep.source,
+        stale: keep.stale,
+        quotedAtSec: keep.quotedAtSec,
+      };
+      continue;
+    }
+    acceptedByChannel.set(key, decision.quote);
+    nextSnap[decision.quote.symbol] = {
+      price: decision.quote.price,
+      previousClose: decision.quote.previousClose,
+      source: decision.quote.source,
+      stale: decision.quote.stale,
+      quotedAtSec: decision.quote.quotedAtSec,
+    };
+    changed = true;
+  }
+  if (changed || !snapshot) {
+    snapshot = nextSnap;
+    lastFetchedAtMs = Date.now();
+    emit();
+  }
 }
 
 function fetchNow(): Promise<void> {
@@ -83,9 +205,7 @@ function fetchNow(): Promise<void> {
       const payload = (await res.json()) as EquityLiveQuotesPayload;
       const next = equityLiveQuotesFromPayload(payload);
       if (Object.keys(next).length) {
-        snapshot = next;
-        lastFetchedAtMs = Date.now();
-        emit();
+        mergeBatchIntoStore(next);
       }
     })
     .catch(() => {})
@@ -185,11 +305,16 @@ export function useInViewport(ref: RefObject<Element | null>, enabled = true): b
 export function useEquityLiveQuotes(
   enabled = true,
   symbols?: readonly string[],
-  opts?: { surfaceActive?: boolean },
+  opts?: {
+    surfaceActive?: boolean;
+    /** 0 active asset · 1 portfolio · 2 watchlist · 3 markets/screener (default). */
+    priority?: EquityLiveQuoteSubscriberPriority;
+  },
 ): Snapshot {
   const subscriberId = useId();
   const key = normalizeSymbolsKey(symbols);
   const surfaceActive = opts?.surfaceActive ?? true;
+  const priority: EquityLiveQuoteSubscriberPriority = opts?.priority ?? 3;
 
   useEffect(() => {
     if (!enabled) {
@@ -201,7 +326,7 @@ export function useEquityLiveQuotes(
     }
     const prevMerged = mergedSymbolsQuery;
     const prevActive = anyActiveSubscriber();
-    subscriberState.set(subscriberId, { symbolsKey: key, active: surfaceActive });
+    subscriberState.set(subscriberId, { symbolsKey: key, active: surfaceActive, priority });
     mergedSymbolsQuery = rebuildMergedSymbolsQuery();
     retain();
     const becameActive = surfaceActive && !prevActive;
@@ -214,8 +339,26 @@ export function useEquityLiveQuotes(
       mergedSymbolsQuery = rebuildMergedSymbolsQuery();
       release();
     };
-  }, [enabled, key, subscriberId, surfaceActive]);
+  }, [enabled, key, subscriberId, surfaceActive, priority]);
 
   const quotes = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   return enabled ? quotes : null;
+}
+
+/**
+ * Single-symbol selector over the shared equity tip store.
+ * Registers the symbol with the batch poller and returns the latest accepted quote.
+ */
+export function useLiveEquityQuote(
+  symbol: string | null | undefined,
+  enabled = true,
+  opts?: { surfaceActive?: boolean },
+): EquityLiveQuote | null {
+  const sym = symbol?.trim().toUpperCase() || "";
+  const symbols = useMemo(() => (sym ? [sym] : []), [sym]);
+  const quotes = useEquityLiveQuotes(enabled && Boolean(sym), symbols, {
+    ...opts,
+    priority: 0,
+  });
+  return useMemo(() => (sym ? findEquityLiveQuote(quotes, sym) : null), [quotes, sym]);
 }

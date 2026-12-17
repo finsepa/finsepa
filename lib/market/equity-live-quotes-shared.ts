@@ -20,9 +20,16 @@ export type EquityLiveQuotesPayload = {
 };
 
 export function equityLiveChangePct(price: number, previousClose: number | null | undefined): number | null {
+  // Keep inline (no circular import with live-quote-acceptance). Same formula as equityDailyChangePct.
   if (previousClose == null || !Number.isFinite(previousClose) || previousClose <= 0) return null;
   if (!Number.isFinite(price) || price <= 0) return null;
   return ((price - previousClose) / previousClose) * 100;
+}
+
+export function equityLiveChangeAbs(price: number, previousClose: number | null | undefined): number | null {
+  if (previousClose == null || !Number.isFinite(previousClose) || previousClose <= 0) return null;
+  if (!Number.isFinite(price) || price <= 0) return null;
+  return price - previousClose;
 }
 
 export function equityLiveQuotesToPayload(

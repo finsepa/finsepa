@@ -157,7 +157,7 @@ import { findCryptoLiveQuote } from "@/lib/market/crypto-live-quotes-shared";
 import { useCryptoLiveQuotes } from "@/lib/market/use-crypto-live-quotes";
 import { findEquityLiveQuote } from "@/lib/market/equity-live-quotes-shared";
 import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
-import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
+import { portfolioEquityTipOverlayEnabled } from "@/lib/portfolio/portfolio-mark-policy";
 import { isPortfolioCryptoSymbol } from "@/lib/portfolio/portfolio-crypto-symbol";
 
 /** Default portfolio; created when the user deletes the last one. */
@@ -1822,11 +1822,12 @@ export function PortfolioWorkspaceProvider({
     () => (equityHoldingSymbolsKey ? equityHoldingSymbolsKey.split(",") : []),
     [equityHoldingSymbolsKey],
   );
+  // Tip overlay marks portfolio NAV only during RTH — never apply pre/AH/overnight as primary.
   const [equityLiveEnabled, setEquityLiveEnabled] = useState(
-    () => getUsEquityMarketSession(new Date()) !== "closed",
+    () => portfolioEquityTipOverlayEnabled(new Date()),
   );
   useEffect(() => {
-    const tick = () => setEquityLiveEnabled(getUsEquityMarketSession(new Date()) !== "closed");
+    const tick = () => setEquityLiveEnabled(portfolioEquityTipOverlayEnabled(new Date()));
     tick();
     const id = window.setInterval(tick, 30_000);
     return () => window.clearInterval(id);
@@ -1835,6 +1836,7 @@ export function PortfolioWorkspaceProvider({
   const liveEquityQuotes = useEquityLiveQuotes(
     equityLiveEnabled && equityHoldingSymbolsKey.length > 0,
     equityHoldingSymbols,
+    { priority: 1 },
   );
   const lastAppliedCryptoPricesFpRef = useRef("");
   const lastAppliedEquityPricesFpRef = useRef("");

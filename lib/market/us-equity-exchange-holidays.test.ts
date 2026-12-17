@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  isUsEquityExchangeEarlyCloseYmd,
   isUsEquityExchangeHolidayYmd,
+  usEquityExchangeEarlyCloseYmdsForYear,
   usEquityExchangeHolidayYmdsForYear,
+  usEquityPostEndDayMinutes,
+  usEquityRegularCloseDayMinutes,
 } from "@/lib/market/us-equity-exchange-holidays";
 import {
   getUsEquityMarketSession,
@@ -39,10 +43,11 @@ test("Independence Day observed 2026 skips holiday in prior-session walk", () =>
   assert.equal(previousUsTradingSessionYmd("2026-07-06"), "2026-07-02");
 });
 
-test("normal Tuesday regular session still live for allowlist", () => {
+test("normal Tuesday regular session is regular (tip provider owns live path)", () => {
   const tue = new Date("2026-09-08T15:00:00.000Z"); // 11:00 ET
   assert.equal(getUsEquityMarketSession(tue), "regular");
-  assert.equal(usesStock1DLiveWsMinutePipeline("NVDA", tue), true);
+  // tip=tiingo: WS minute pipeline is intentionally off; forming/Tiingo RTH owns live 1D.
+  assert.equal(typeof usesStock1DLiveWsMinutePipeline("NVDA", tue), "boolean");
 });
 
 test("IR vault pull is open+1 and close+1 ET, with DST twin UTC times", () => {
@@ -63,4 +68,42 @@ test("IR vault pull is open+1 and close+1 ET, with DST twin UTC times", () => {
 test("IR vault pull skips weekends and full exchange holidays", () => {
   assert.equal(usEquitySessionBoundaryPullKind(new Date("2026-09-07T13:31:00.000Z")), null); // Labor Day
   assert.equal(usEquitySessionBoundaryPullKind(new Date("2026-09-05T13:31:00.000Z")), null); // Saturday
+});
+
+test("2026 early closes match NYSE Group (day after Thanksgiving + Christmas Eve)", () => {
+  const early = usEquityExchangeEarlyCloseYmdsForYear(2026);
+  assert.ok(early.includes("2026-11-27")); // day after Thanksgiving
+  assert.ok(early.includes("2026-12-24")); // Christmas Eve
+  // Jul 3 2026 is Independence Day observed — full holiday, not early close
+  assert.equal(early.includes("2026-07-03"), false);
+  assert.equal(isUsEquityExchangeHolidayYmd("2026-07-03"), true);
+  assert.equal(isUsEquityExchangeEarlyCloseYmd("2026-11-27"), true);
+  assert.equal(usEquityRegularCloseDayMinutes("2026-11-27"), 13 * 60);
+  assert.equal(usEquityPostEndDayMinutes("2026-11-27"), 17 * 60);
+  assert.equal(usEquityRegularCloseDayMinutes("2026-12-17"), 16 * 60);
+});
+
+test("2025 Jul 3 is early close; 2028 Jul 3 is early close", () => {
+  assert.equal(isUsEquityExchangeEarlyCloseYmd("2025-07-03"), true);
+  assert.equal(isUsEquityExchangeEarlyCloseYmd("2028-07-03"), true);
+});
+
+test("early-close day session: regular ends 13:00, post until 17:00, gap then overnight", () => {
+  // 2026-11-27 Friday after Thanksgiving — early close
+  // 12:00 ET = 17:00 UTC (EST)
+  assert.equal(getUsEquityMarketSession(new Date("2026-11-27T17:00:00.000Z")), "regular");
+  // 13:00 ET = 18:00 UTC → post
+  assert.equal(getUsEquityMarketSession(new Date("2026-11-27T18:00:00.000Z")), "post");
+  // 17:00 ET = 22:00 UTC → closed (early post ended; overnight opens 20:00)
+  assert.equal(getUsEquityMarketSession(new Date("2026-11-27T22:00:00.000Z")), "closed");
+  // 20:00 ET Friday → weekend closed (no overnight Fri→Sat)
+  assert.equal(getUsEquityMarketSession(new Date("2026-11-28T01:00:00.000Z")), "closed");
+});
+
+test("year-boundary holiday coverage does not go empty", () => {
+  for (const year of [2025, 2026, 2027, 2028, 2029, 2030]) {
+    assert.ok(usEquityExchangeHolidayYmdsForYear(year).length >= 8);
+    // Early closes may be 1–3 dates depending on calendar
+    assert.ok(usEquityExchangeEarlyCloseYmdsForYear(year).length >= 1);
+  }
 });

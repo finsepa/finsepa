@@ -11,7 +11,7 @@ export type ExtQuoteCandidate = {
   kind: ExtQuoteKind;
 };
 
-export type ExtQuoteWallSession = "pre" | "regular" | "post" | "closed";
+export type ExtQuoteWallSession = "pre" | "regular" | "post" | "overnight" | "closed";
 
 function positiveUsd(n: unknown): number | null {
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null;
@@ -34,6 +34,8 @@ function nyDayMinutesFromUnix(sec: number): number {
  * True when a quote stamp falls in pre [4:00, 9:30) or post **after** 16:00 ET.
  * 16:00 itself is the RTH cash close — Tiingo IEX often freezes `tngoLast` there;
  * treating that stamp as AH painted After-hours $0.00.
+ * Note: early-close days still use clock windows here for stamp classification;
+ * session resolvers apply the calendar close separately.
  */
 export function isExtendedHoursQuoteTimeSec(sec: number): boolean {
   const dayMinutes = nyDayMinutesFromUnix(sec);
@@ -41,6 +43,32 @@ export function isExtendedHoursQuoteTimeSec(sec: number): boolean {
   const regularOpen = 9 * 60 + 30;
   const regularClose = 16 * 60;
   return (dayMinutes >= preStart && dayMinutes < regularOpen) || dayMinutes > regularClose;
+}
+
+/**
+ * Whether an extended-hours tip is a live print for the secondary header.
+ * Price may equal the official close (0.00% change) — do not require price ≠ close.
+ * Rejects frozen RTH closes (stamp ≤ calendar close / not in an EH window).
+ */
+export function isLiveExtendedHoursPrint(args: {
+  session: "pre" | "post" | "overnight";
+  timeSec: number;
+  calendarCloseTs: number;
+  wallNow?: Date;
+}): boolean {
+  const { session, timeSec, calendarCloseTs } = args;
+  if (!Number.isFinite(timeSec) || timeSec <= 0) return false;
+  if (!Number.isFinite(calendarCloseTs) || calendarCloseTs <= 0) return false;
+
+  if (session === "pre") {
+    // Pre stamps must sit in the pre window (or be wall-live during pre).
+    return isExtendedHoursQuoteTimeSec(timeSec) && nyDayMinutesFromUnix(timeSec) < 9 * 60 + 30;
+  }
+
+  // Post / overnight: require a stamp strictly after the official regular close.
+  if (timeSec <= calendarCloseTs) return false;
+  if (!isExtendedHoursQuoteTimeSec(timeSec)) return false;
+  return true;
 }
 
 /**

@@ -21,7 +21,11 @@ import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import type { StockChartPoint } from "@/lib/market/stock-chart-types";
 import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
 import { fetchTiingo1mBars, type Tiingo1mBar } from "@/lib/market/tiingo-http";
-import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
+import {
+  getUsEquityMarketSession,
+  usEquityCalendarLookbackDaysForTradingSessions,
+  usEquityTodayRegularSessionComplete,
+} from "@/lib/market/us-equity-market-session";
 
 export type TiingoOhlcBar = {
   time: number;
@@ -60,15 +64,16 @@ function nyYmdAndMinutes(sec: number): { ymd: string; minutes: number } {
 export function shouldUseTiingoIntradayCharts(ticker: string): boolean {
   if (resolveLiveTipProvider(ticker) !== "tiingo") return false;
   const data = resolveStockDataTicker(ticker);
+  // Unscoped map — crypto-catalog bare tickers are not equity chart candidates.
   return Boolean(tiingoSymbolForEquity(data));
 }
 
 async function loadSharedTiingo1mBars(
   ticker: string,
-  rangeDays: 1 | 5,
+  rangeDays: number,
 ): Promise<Tiingo1mBar[]> {
   const data = resolveStockDataTicker(ticker);
-  const { bars } = await fetchTiingo1mBars(data, { rangeDays });
+  const { bars } = await fetchTiingo1mBars(data, { rangeDays: Math.max(1, Math.floor(rangeDays)) });
   return bars;
 }
 
@@ -176,7 +181,13 @@ export async function loadTiingo1DRegularSessionLinePoints(
     if (today.length >= 1) return today.sort((a, b) => a.time - b.time);
   }
 
-  // Pre / post / closed: last completed RTH day present in the Tiingo window.
+  // Post / overnight (after RTH): today's completed regular session stays on the 1D chart.
+  if (usEquityTodayRegularSessionComplete(now)) {
+    const today = byDay.get(todayYmd) ?? [];
+    if (today.length >= 2) return today.sort((a, b) => a.time - b.time);
+  }
+
+  // Pre / overnight-before-04:00 / weekend / holiday: last completed RTH day before today.
   const days = [...byDay.keys()].sort();
   for (let i = days.length - 1; i >= 0; i--) {
     const ymd = days[i]!;
@@ -189,10 +200,15 @@ export async function loadTiingo1DRegularSessionLinePoints(
 }
 
 /**
- * 5D line: 1m closes over ~5 calendar days (caller applies session trim / downsample).
+ * 5D line: 1m closes spanning ≥5 US trading sessions (calendar lookback expands
+ * for weekends/holidays). Caller applies RTH trim + last-5-session downsample.
  */
-export async function loadTiingo5DLinePoints(ticker: string): Promise<StockChartPoint[]> {
-  const bars = await loadSharedTiingo1mBars(ticker, 5);
+export async function loadTiingo5DLinePoints(
+  ticker: string,
+  now: Date = new Date(),
+): Promise<StockChartPoint[]> {
+  const lookbackDays = usEquityCalendarLookbackDaysForTradingSessions(5, now);
+  const bars = await loadSharedTiingo1mBars(ticker, lookbackDays);
   return barsToClosePoints(bars);
 }
 
@@ -237,7 +253,9 @@ export async function loadTiingoRegularSessionCandles(
   range: "1D" | "5D",
   now: Date = new Date(),
 ): Promise<TiingoOhlcBar[]> {
-  const bars = await loadSharedTiingo1mBars(ticker, 5);
+  const lookbackDays =
+    range === "5D" ? usEquityCalendarLookbackDaysForTradingSessions(5, now) : 5;
+  const bars = await loadSharedTiingo1mBars(ticker, lookbackDays);
   const nowSec = Math.floor(now.getTime() / 1000);
   const byDay = new Map<string, TiingoOhlcBar[]>();
 

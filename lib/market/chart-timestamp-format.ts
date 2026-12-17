@@ -271,11 +271,12 @@ export function formatStockHeaderSessionPeriodLabel(
 
 /** Header label for extended-hours quote time (e.g. `After-hours: Jun 25, 2026, 7:59 PM EDT`). */
 export function formatStockExtendedHoursSessionLabel(
-  session: "pre" | "post",
+  session: "pre" | "post" | "overnight",
   unixSeconds: number,
   timeZone: string = STOCK_DISPLAY_TZ,
 ): string {
-  const prefix = session === "pre" ? "Pre-market" : "After-hours";
+  const prefix =
+    session === "pre" ? "Pre-market" : session === "overnight" ? "Overnight" : "After-hours";
   const d = new Date(unixSeconds * 1000);
   if (!Number.isFinite(d.getTime())) return prefix;
   try {

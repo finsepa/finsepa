@@ -38,6 +38,51 @@ describe("tiingoSymbolForEquity", () => {
     assert.equal(tiingoSymbolForEquity("NDX.INDX"), null);
     assert.equal(tiingoSymbolForEquity("VIX.INDX"), null);
   });
+
+  it("returns null for crypto-catalog bare tickers unless explicit equity class", () => {
+    assert.equal(tiingoSymbolForEquity("BTC"), null);
+    assert.equal(tiingoSymbolForEquity("ETH"), null);
+    assert.equal(tiingoSymbolForEquity("BTC", { assetClass: "equity" }), "BTC");
+  });
+});
+
+describe("fetchTiingoSnapshotQuote asset-class routing", () => {
+  const prevKey = process.env.TIINGO_API_KEY;
+
+  beforeEach(() => {
+    process.env.TIINGO_API_KEY = "test-key";
+    resetTiingoHttpStateForTests();
+    resetTiingoMetricsForTests();
+    setTiingoUpstreamEnabledForTests(true);
+    mock.restoreAll();
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    setTiingoUpstreamEnabledForTests(null);
+    if (prevKey === undefined) delete process.env.TIINGO_API_KEY;
+    else process.env.TIINGO_API_KEY = prevKey;
+  });
+
+  it("does not upstream bare crypto-catalog tickers; explicit equity class does", async () => {
+    const { fetchTiingoSnapshotQuote } = await import("@/lib/market/tiingo-http");
+    let urls: string[] = [];
+    mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify([snapshotRow("BTC", 20.5, 19.0)]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    assert.equal(await fetchTiingoSnapshotQuote("BTC"), null);
+    assert.equal(urls.length, 0);
+
+    const q = await fetchTiingoSnapshotQuote("BTC", { assetClass: "equity" });
+    assert.ok(q);
+    assert.equal(q!.price, 20.5);
+    assert.equal(urls.length, 1);
+  });
 });
 
 describe("fetchTiingoSnapshotQuotes", () => {
@@ -245,31 +290,53 @@ describe("fetchTiingo1mBars", () => {
     assert.equal(bars.length, 0);
   });
 
-  it("incrementally refetches from last bar day instead of full lookback", async () => {
+  it("incrementally refetches from last bar day when soft already covers lookback", async () => {
     const starts: string[] = [];
-    const t0 = Date.now() - 120_000;
-    const dayYmd = new Date(t0).toISOString().slice(0, 10);
+    const nowMs = Date.now();
+    const oldMs = nowMs - 5 * 86_400_000;
+    const tipMs = nowMs - 120_000;
+    const tipYmd = new Date(tipMs).toISOString().slice(0, 10);
+    let call = 0;
     mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       starts.push(url.searchParams.get("startDate") ?? "");
-      const date = new Date(t0 + starts.length * 60_000).toISOString();
-      return new Response(
-        JSON.stringify([
-          {
-            date,
-            open: 100,
-            high: 101,
-            low: 99,
-            close: 100.5 + starts.length * 0.1,
-            volume: 10,
-          },
-        ]),
-        { status: 200 },
-      );
+      call += 1;
+      // Cold: two bars spanning the lookback. Incremental: tip bar only.
+      const rows =
+        call === 1
+          ? [
+              {
+                date: new Date(oldMs).toISOString(),
+                open: 100,
+                high: 101,
+                low: 99,
+                close: 100,
+                volume: 10,
+              },
+              {
+                date: new Date(tipMs).toISOString(),
+                open: 100,
+                high: 101,
+                low: 99,
+                close: 100.5,
+                volume: 10,
+              },
+            ]
+          : [
+              {
+                date: new Date(tipMs + 60_000).toISOString(),
+                open: 100,
+                high: 101,
+                low: 99,
+                close: 100.6,
+                volume: 10,
+              },
+            ];
+      return new Response(JSON.stringify(rows), { status: 200 });
     });
 
     const first = await fetchTiingo1mBars("AAPL", { rangeDays: 5 });
-    assert.equal(first.bars.length, 1);
+    assert.ok(first.bars.length >= 2);
     const coldStart = starts[0]!;
     assert.match(coldStart, /^\d{4}-\d{2}-\d{2}$/);
 
@@ -279,9 +346,40 @@ describe("fetchTiingo1mBars", () => {
     expireTiingoBarsSoftCacheForTests();
     const second = await fetchTiingo1mBars("AAPL", { rangeDays: 5 });
     assert.equal(starts.length, 2);
-    assert.equal(starts[1], dayYmd);
+    assert.equal(starts[1], tipYmd);
     assert.ok(starts[1]! >= coldStart);
     assert.ok(second.bars.length >= 1);
+  });
+
+  it("full-refetches when soft lookback is shorter than requested rangeDays", async () => {
+    const starts: string[] = [];
+    const nowMs = Date.now();
+    mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      starts.push(url.searchParams.get("startDate") ?? "");
+      return new Response(
+        JSON.stringify([
+          {
+            date: new Date(nowMs - 60_000).toISOString(),
+            open: 100,
+            high: 101,
+            low: 99,
+            close: 100.5,
+            volume: 10,
+          },
+        ]),
+        { status: 200 },
+      );
+    });
+
+    await fetchTiingo1mBars("AAPL", { rangeDays: 5 });
+    assert.equal(starts.length, 1);
+    expireTiingoBarsSoftCacheForTests();
+    await fetchTiingo1mBars("AAPL", { rangeDays: 8 });
+    assert.equal(starts.length, 2);
+    // Expanded lookback must not incremental-tip from a short soft window.
+    assert.ok(starts[1]! < starts[0]! || starts[1] !== new Date(nowMs).toISOString().slice(0, 10));
+    assert.match(starts[1]!, /^\d{4}-\d{2}-\d{2}$/);
   });
 });
 

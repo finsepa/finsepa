@@ -10,7 +10,13 @@ import { findCryptoLiveQuote } from "@/lib/market/crypto-live-quotes-shared";
 import { getCryptoPerformance } from "@/lib/market/crypto-performance";
 import { loadEodhdRealtimeQuotes } from "@/lib/market/eodhd-realtime-quotes";
 import { toEodhdUsSymbol } from "@/lib/market/eodhd-symbol";
+import { resolveLiveTipProvider } from "@/lib/market/live-tip-provider";
 import { getStockPerformance } from "@/lib/market/stock-performance";
+import { fetchTiingoSnapshotQuotes } from "@/lib/market/tiingo-http";
+import {
+  portfolioEquityMarkKind,
+  resolvePortfolioEquityMarkUsd,
+} from "@/lib/portfolio/portfolio-mark-policy";
 
 function realtimeClose(payload: { close?: number } | undefined): number | null {
   const c = payload?.close;
@@ -33,38 +39,72 @@ async function performanceLastCloseUsd(sym: string): Promise<number | null> {
 }
 
 /**
- * Batch live USD marks for portfolio holdings — EODHD realtime (1 credit/symbol per request chunk),
- * not per-holding intraday chart attempts (5 credits each).
- * Symbols with no realtime print fall back to last EOD close (same price family as the Overview chart).
+ * Batch live USD marks for portfolio holdings.
+ *
+ * US equities/ETFs (Phase 2.5):
+ * - Regular session: prefer shared Tiingo tip when tip=tiingo, else EODHD realtime,
+ *   then official/EOD close.
+ * - Outside regular: official/previous close only (never EH as primary mark).
+ *
+ * Crypto: continuous live path unchanged.
  */
 export async function fetchPortfolioLivePricesUsd(symbols: string[]): Promise<Record<string, number | null>> {
   const out: Record<string, number | null> = {};
   const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))];
   if (!unique.length) return out;
 
-  const stockEodhd: string[] = [];
+  const markKind = portfolioEquityMarkKind(new Date());
+  const tipProvider = resolveLiveTipProvider();
+
+  const stockSyms: string[] = [];
   const cryptoRoute: string[] = [];
 
   for (const sym of unique) {
-    if (isPortfolioCryptoSymbol(sym)) {
-      cryptoRoute.push(sym);
-    } else {
-      stockEodhd.push(toEodhdUsSymbol(sym));
+    if (isPortfolioCryptoSymbol(sym)) cryptoRoute.push(sym);
+    else stockSyms.push(sym);
+  }
+
+  const tiingoBySym = new Map<string, { price: number; previousClose: number | null }>();
+  // Tiingo tip batch only during RTH — outside RTH tngoLast may be EH and must not mark NAV.
+  if (stockSyms.length && tipProvider === "tiingo" && markKind === "regular_live") {
+    try {
+      const map = await fetchTiingoSnapshotQuotes(stockSyms);
+      for (const [sym, q] of map) {
+        if (q.price > 0) {
+          tiingoBySym.set(sym.trim().toUpperCase(), {
+            price: q.price,
+            previousClose: q.previousClose,
+          });
+        }
+      }
+    } catch {
+      /* fall through to EODHD / EOD */
     }
   }
 
-  if (stockEodhd.length) {
-    const map = await loadEodhdRealtimeQuotes(stockEodhd);
-    for (const sym of unique) {
-      if (isPortfolioCryptoSymbol(sym)) continue;
+  const eodhdBySym = new Map<string, number>();
+  if (stockSyms.length && markKind === "regular_live") {
+    const eodhdKeys = stockSyms.map((s) => toEodhdUsSymbol(s));
+    const map = await loadEodhdRealtimeQuotes(eodhdKeys);
+    for (const sym of stockSyms) {
       const eodhd = toEodhdUsSymbol(sym);
       const p = realtimeClose(map.get(eodhd) ?? map.get(eodhd.split(".")[0] ?? ""));
-      if (p != null) out[sym] = p;
+      if (p != null) eodhdBySym.set(sym, p);
     }
   }
 
-  // Exchange-covered coins mark at the live spot (matches asset headers); the rest keep the
-  // daily-close-first path.
+  for (const sym of stockSyms) {
+    const tip = tiingoBySym.get(sym);
+    const eodhd = eodhdBySym.get(sym) ?? null;
+    out[sym] = resolvePortfolioEquityMarkUsd({
+      kind: markKind,
+      livePrice: markKind === "regular_live" ? (tip?.price ?? eodhd) : null,
+      previousClose: tip?.previousClose ?? null,
+      officialClose: null, // filled via EOD performance fallback below when needed
+      lastKnownGood: null,
+    });
+  }
+
   const liveCrypto = cryptoRoute.length
     ? await getCryptoLiveQuotes(cryptoRoute.map((s) => cryptoRouteBase(s))).catch(() => ({}))
     : {};
@@ -76,8 +116,7 @@ export async function fetchPortfolioLivePricesUsd(symbols: string[]): Promise<Re
         return;
       }
       try {
-        const p = await getCryptoLiveSpotPriceUsd(sym);
-        out[sym.toUpperCase()] = p;
+        out[sym.toUpperCase()] = await getCryptoLiveSpotPriceUsd(sym);
       } catch {
         out[sym.toUpperCase()] = null;
       }
@@ -94,7 +133,19 @@ export async function fetchPortfolioLivePricesUsd(symbols: string[]): Promise<Re
       needFallback.map(async (sym) => [sym, await performanceLastCloseUsd(sym)] as const),
     );
     for (const [sym, px] of fallbacks) {
-      if (px != null) out[sym] = px;
+      if (px == null) continue;
+      if (isPortfolioCryptoSymbol(sym)) {
+        out[sym] = px;
+        continue;
+      }
+      // Equity fallback is always an official/EOD close family print.
+      out[sym] = resolvePortfolioEquityMarkUsd({
+        kind: markKind,
+        livePrice: null,
+        previousClose: px,
+        officialClose: px,
+        lastKnownGood: px,
+      });
     }
   }
 

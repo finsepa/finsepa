@@ -1,3 +1,4 @@
+import { allowsEquityProviderRouting } from "@/lib/market/instrument-identity";
 import {
   resolveStockDataTicker,
   stockFeelTestApproach,
@@ -31,9 +32,11 @@ export function tiingoLiveStockTickers(): readonly string[] {
 }
 
 export function usesTiingoLiveStockSpot(ticker: string): boolean {
-  if (stockFeelTestApproach(ticker) === "tiingo") return true;
+  if (stockFeelTestApproach(ticker) === "tiingo") {
+    return allowsEquityProviderRouting(ticker, { assetClass: "equity" });
+  }
   if (stockFeelTestApproach(ticker) != null) return false;
   const sym = resolveStockDataTicker(ticker);
-  if (!sym) return false;
+  if (!sym || !allowsEquityProviderRouting(sym)) return false;
   return tiingoLiveStockTickers().includes(sym);
 }

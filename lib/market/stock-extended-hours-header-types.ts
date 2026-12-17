@@ -1,6 +1,8 @@
-/** Dual-column stock header during US pre-market / after-hours. */
+/** Dual-column stock header during US pre-market / after-hours / overnight. */
+export type StockExtendedHoursSession = "pre" | "post" | "overnight";
+
 export type StockExtendedHoursHeader = {
-  session: "pre" | "post";
+  session: StockExtendedHoursSession;
   closePrice: number;
   closeChangeAbs: number | null;
   closeChangePct: number | null;
@@ -13,7 +15,7 @@ export type StockExtendedHoursHeader = {
   extendedTimestampLabel: string;
   /**
    * False when the "extended" print is just the cash close (Tiingo IEX freeze).
-   * Left column still shows close P/L; hide the pre/AH column so we never paint $0.00 EH.
+   * Left column still shows close P/L; hide the secondary column so we never paint $0.00 EH.
    * Optional for older API payloads — UI falls back to price≠close.
    */
   hasLiveExtendedPrint?: boolean;

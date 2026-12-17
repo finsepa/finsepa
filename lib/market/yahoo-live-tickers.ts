@@ -1,3 +1,4 @@
+import { allowsEquityProviderRouting } from "@/lib/market/instrument-identity";
 import {
   resolveStockDataTicker,
   stockFeelTestApproach,
@@ -45,15 +46,17 @@ export function yahooLiveStocksWildcardEnabled(): boolean {
 }
 
 export function usesYahooLiveStockSpot(ticker: string): boolean {
-  if (stockFeelTestApproach(ticker) === "yahoo") return true;
+  if (stockFeelTestApproach(ticker) === "yahoo") {
+    return allowsEquityProviderRouting(ticker, { assetClass: "equity" });
+  }
   if (stockFeelTestApproach(ticker) != null) return false;
   if (yahooLiveStocksWildcardEnabled()) {
     const sym = resolveStockDataTicker(ticker);
     // Indices use YAHOO_LIVE_INDICES / wildcard indices helper — not this stock gate.
     if (!sym || /\.INDX$/i.test(sym)) return false;
-    return true;
+    return allowsEquityProviderRouting(sym);
   }
   const sym = resolveStockDataTicker(ticker);
-  if (!sym) return false;
+  if (!sym || !allowsEquityProviderRouting(sym)) return false;
   return yahooLiveStockTickers().includes(sym);
 }

@@ -6,7 +6,11 @@ import {
   usEquityTodayRegularSessionComplete,
 } from "@/lib/market/us-equity-market-session";
 
-/** When tip=tiingo owns mapped US equities, skip the EODHD WS minute-store pipeline. */
+/**
+ * When tip=tiingo owns mapped US equities, skip the EODHD WS minute-store pipeline.
+ * Uses unscoped {@link tiingoSymbolForEquity} so Finsepa crypto-catalog bare tickers
+ * (`BTC`, `ETH`, …) never own the equity forming-session path without explicit class.
+ */
 function tipTiingoOwnsEquityLive(ticker: string): boolean {
   if (resolveLiveTipProvider(ticker) !== "tiingo") return false;
   return Boolean(tiingoSymbolForEquity(resolveStockDataTicker(ticker)));

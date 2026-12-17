@@ -87,6 +87,11 @@ test("tip=tiingo disables equity WS minute pipeline for mapped symbols", () => {
     // Cash indices are not Tiingo-mapped — allowlist gate still applies (AAPL-only default list).
     assert.equal(isStock1DLiveMinuteChartTicker("GSPC.INDX"), false);
     assert.equal(usesStock1DLiveTiingoRthChart("GSPC.INDX", rth), false);
+    // Crypto-catalog bare tickers must never own equity forming-session charts.
+    for (const sym of ["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE", "AVAX", "LINK"]) {
+      assert.equal(usesStock1DLiveTiingoRthChart(sym, rth), false, sym);
+      assert.equal(usesStock1DLiveFormingSessionChart(sym, rth), false, sym);
+    }
   } finally {
     if (prev === undefined) delete process.env.LIVE_TIP_PROVIDER;
     else process.env.LIVE_TIP_PROVIDER = prev;

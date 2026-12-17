@@ -150,8 +150,47 @@ export function mergeSessionHeaderWithPerformanceSpot(
     }
   }
 
+  /**
+   * During RTH never paint EOD `performance.price` (often prior close) as the live tip.
+   * Warm asset snapshots strip `headerLiveSpotUsd` — until a live quote arrives, show loading
+   * rather than a prior-close flash (ETF first-paint regression).
+   */
+  if (useLiveSpot && liveSpot == null) {
+    // Chart-driven base may already hold today's forming last bar — keep that, not EOD.
+    if (spotFromBase != null && base.loading !== true) {
+      // Only trust base when it is not the EOD close masquerading as live.
+      if (!isPositiveUsd(eodSpot) || Math.abs(spotFromBase - eodSpot) >= 0.0001) {
+        /* fall through with spotFromBase below */
+      } else {
+        return {
+          ...base,
+          loading: true,
+          empty: false,
+          displayPrice: null,
+          displayChangeAbs: null,
+          displayChangePct: null,
+          selectionChangeAbs: null,
+          selectionChangePct: null,
+          isHovering: false,
+        };
+      }
+    } else {
+      return {
+        ...base,
+        loading: true,
+        empty: false,
+        displayPrice: null,
+        displayChangeAbs: null,
+        displayChangePct: null,
+        selectionChangeAbs: null,
+        selectionChangePct: null,
+        isHovering: false,
+      };
+    }
+  }
+
   const spot = useLiveSpot
-    ? (liveSpot ?? spotFromBase ?? (isPositiveUsd(eodSpot) ? eodSpot : null))
+    ? (liveSpot ?? spotFromBase)
     : isPositiveUsd(eodSpot)
       ? eodSpot
       : spotFromBase;

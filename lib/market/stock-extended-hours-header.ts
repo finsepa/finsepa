@@ -36,13 +36,17 @@ import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
 import {
   isExtendedHoursQuoteTimeSec,
+  isLiveExtendedHoursPrint,
   midBidAskUsdFromQuotes,
   pickExtendedHoursCandidate,
   type ExtQuoteCandidate,
   type ExtQuoteKind,
 } from "@/lib/market/stock-extended-hours-pick";
 
-export { isExtendedHoursQuoteTimeSec } from "@/lib/market/stock-extended-hours-pick";
+export {
+  isExtendedHoursQuoteTimeSec,
+  isLiveExtendedHoursPrint,
+} from "@/lib/market/stock-extended-hours-pick";
 
 export type { StockExtendedHoursHeader } from "@/lib/market/stock-extended-hours-header-types";
 export {
@@ -155,29 +159,34 @@ function resolvePreMarketDisplayTimeSec(quoteTimeSec: number, now: Date): number
 function inferExtendedHoursSessionFromEthTime(
   ethTsSec: number,
   now: Date,
-): "pre" | "post" {
+): "pre" | "post" | "overnight" {
   const dayMinutes = nyDayMinutesFromUnix(ethTsSec);
   const preStart = 4 * 60;
   const regularOpen = 9 * 60 + 30;
   const regularClose = 16 * 60;
+  const postEnd = 20 * 60;
 
   if (dayMinutes >= preStart && dayMinutes < regularOpen) return "pre";
-  // Strictly after 16:00 — a 16:00 stamp is the cash close, not an AH print.
-  if (dayMinutes > regularClose) return "post";
+  // Strictly after 16:00 and before 20:00 — a 16:00 stamp is the cash close, not an AH print.
+  if (dayMinutes > regularClose && dayMinutes < postEnd) return "post";
+  // 20:00–04:00 stamps are overnight (when the venue prints).
+  if (dayMinutes >= postEnd || dayMinutes < preStart) return "overnight";
 
   const wall = getUsEquityMarketSession(now);
-  return wall === "pre" ? "pre" : "post";
+  if (wall === "pre") return "pre";
+  if (wall === "overnight") return "overnight";
+  return "post";
 }
 
-/** Regular close immediately before an after-hours print (handles holiday/weekend calendar drift). */
+/** Regular close immediately before an after-hours / overnight print (handles holiday/weekend calendar drift). */
 function resolveAtCloseUnixForExtendedQuote(
-  live: { timeSec: number; session: "pre" | "post" },
+  live: { timeSec: number; session: "pre" | "post" | "overnight" },
   calendarCloseSec: number,
   timeZone: string = STOCK_DISPLAY_TZ,
 ): number {
   const dayMinutes = nyDayMinutesFromUnix(live.timeSec);
   const ymd = nyYmdFromUnix(live.timeSec);
-  if (live.session === "post" && dayMinutes >= 16 * 60) {
+  if ((live.session === "post" || live.session === "overnight") && dayMinutes >= 16 * 60) {
     return usSessionWallClockUnix(ymd, 16, 0, timeZone);
   }
   return calendarCloseSec;
@@ -208,7 +217,7 @@ export function resolveExtendedHoursLiveQuote(
   row: EodhdUsQuoteDelayedRow,
   regularCloseSec: number,
   now: Date,
-): { price: number; timeSec: number; session: "pre" | "post" } | null {
+): { price: number; timeSec: number; session: "pre" | "post" | "overnight" } | null {
   const candidates: ExtQuoteCandidate[] = [];
 
   const add = (price: unknown, timeRaw: number | undefined, kind: ExtQuoteKind) => {
@@ -374,7 +383,7 @@ function resolvePriorSessionCloseUsd(
 type TipExtendedLive = {
   price: number;
   timeSec: number;
-  session: "pre" | "post";
+  session: "pre" | "post" | "overnight";
   regularMarketPrice: number | null;
   previousClose: number | null;
 };
@@ -406,7 +415,7 @@ async function resolveAllowlistExtendedHoursLive(
       const fromStamp = inferExtendedHoursSessionFromEthTime(q.quotedAtSec, now);
       const stampIsExt = isExtendedHoursQuoteTimeSec(q.quotedAtSec);
 
-      let session: "pre" | "post" | null = null;
+      let session: "pre" | "post" | "overnight" | null = null;
       if (wall === "pre") {
         if (!stampIsExt) {
           const anchor = q.previousClose;
@@ -421,15 +430,19 @@ async function resolveAllowlistExtendedHoursLive(
       } else if (wall === "post") {
         // Same rule as Tiingo: 16:00 cash-close freeze must not win the tip.
         if (stampIsExt && q.quotedAtSec > regularCloseSec) {
-          session = "post";
+          session = fromStamp === "overnight" ? "overnight" : "post";
         } else if (!stampIsExt) {
           const anchor = q.dayClose ?? q.previousClose;
           if (anchor == null || Math.abs(q.price - anchor) >= 0.0001) {
             session = "post";
           }
         }
-      } else if (wall === "closed" && isOvernightExtPrint(q.quotedAtSec)) {
-        session = fromStamp;
+      } else if (
+        (wall === "overnight" || wall === "closed") &&
+        isOvernightExtPrint(q.quotedAtSec)
+      ) {
+        // Only accept a real extended stamp — never a frozen RTH close as overnight.
+        session = fromStamp === "pre" ? "overnight" : fromStamp;
       }
       if (session) {
         return {
@@ -448,7 +461,7 @@ async function resolveAllowlistExtendedHoursLive(
     if (q) {
       const fromStamp = inferExtendedHoursSessionFromEthTime(q.quotedAtSec, now);
       const stampIsExt = isExtendedHoursQuoteTimeSec(q.quotedAtSec);
-      let session: "pre" | "post" | null = null;
+      let session: "pre" | "post" | "overnight" | null = null;
       if (wall === "pre") {
         // Pre: trust an ext stamp, or a print off prior close (pre gap) without a stamp.
         session =
@@ -456,10 +469,15 @@ async function resolveAllowlistExtendedHoursLive(
       } else if (wall === "post") {
         // Post: only trust stamps strictly after 16:00. A 16:00 cash-close freeze must
         // fall through to EODHD eth — otherwise extended === close → After-hours $0.00.
-        if (stampIsExt && q.quotedAtSec > regularCloseSec) session = "post";
-      } else if (wall === "closed" && isOvernightExtPrint(q.quotedAtSec)) {
-        // IEX often freezes `tngoLast` at the 16:00 close overnight — don't paint that as AH.
-        session = fromStamp;
+        if (stampIsExt && q.quotedAtSec > regularCloseSec) {
+          session = fromStamp === "overnight" ? "overnight" : "post";
+        }
+      } else if (
+        (wall === "overnight" || wall === "closed") &&
+        isOvernightExtPrint(q.quotedAtSec)
+      ) {
+        // IEX often freezes `tngoLast` at the 16:00 close overnight — don't paint that as AH/ON.
+        session = fromStamp === "pre" ? "overnight" : fromStamp;
       }
       if (session) {
         return {
@@ -489,7 +507,7 @@ async function resolveAllowlistExtendedHoursLive(
 }
 
 function assembleExtendedHoursHeader(args: {
-  live: { price: number; timeSec: number; session: "pre" | "post" };
+  live: { price: number; timeSec: number; session: "pre" | "post" | "overnight" };
   closePrice: number;
   previousClose: number | null;
   performance: StockPerformance | null;
@@ -526,9 +544,17 @@ function assembleExtendedHoursHeader(args: {
   const session = live.session;
   const extendedTs =
     session === "pre" ? resolvePreMarketDisplayTimeSec(live.timeSec, now) : live.timeSec;
-  // Tiingo IEX often freezes `tngoLast` at 16:00 — left column still gets close P/L;
-  // UI shows pre/AH at 0.00% when this is false (no distinct extended print).
-  const hasLiveExtendedPrint = Math.abs(extendedPrice - closePrice) >= 0.0001;
+  /**
+   * A genuine EH trade may equal the official close (0.00% change) — validity is
+   * session identity + event timestamp, not price inequality. Frozen RTH close
+   * stamps (≤ calendar close / not in EH window) are not live extended prints.
+   */
+  const hasLiveExtendedPrint = isLiveExtendedHoursPrint({
+    session,
+    timeSec: live.timeSec,
+    calendarCloseTs: closeTs,
+    wallNow: now,
+  });
 
   return {
     session,
@@ -589,7 +615,9 @@ export async function buildStockExtendedHoursHeaderQuote(
         tiingoClose != null &&
         tiingoPrior != null &&
         Math.abs(tiingoClose - tiingoPrior) < 0.0001 &&
-        (wallSession === "post" || wallSession === "closed")
+        (wallSession === "post" ||
+          wallSession === "overnight" ||
+          wallSession === "closed")
       ) {
         tiingoClose = null;
       }
@@ -683,8 +711,13 @@ export async function buildStockExtendedHoursHeaderQuote(
       : tiingoClose ?? positiveUsd(sessionCloseUsd) ?? positiveUsd(performance?.price)) ?? null;
   const priorOnly = tiingoPrior;
   if (closeOnly == null) return null;
-  const session: "pre" | "post" =
-    wallSession === "pre" ? "pre" : wallSession === "post" ? "post" : "post";
+  const session: "pre" | "post" | "overnight" =
+    wallSession === "pre"
+      ? "pre"
+      : wallSession === "overnight"
+        ? "overnight"
+        : "post";
+  // Close-only payload: left column still works; secondary hides via hasLiveExtendedPrint=false.
   return assembleExtendedHoursHeader({
     live: { price: closeOnly, timeSec: calendarCloseTs, session },
     closePrice: closeOnly,

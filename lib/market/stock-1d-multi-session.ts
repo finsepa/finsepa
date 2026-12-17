@@ -196,7 +196,30 @@ export function resolveStock1DMultiSessionDisplayYmd(now: Date = new Date()): st
   const nowSec = Math.floor(now.getTime() / 1000);
   const todayYmd = usSessionYmdFromUnixSeconds(nowSec);
   const wall = getUsEquityMarketSession(now);
-  if (wall === "pre" || wall === "regular" || wall === "post") return todayYmd;
+  if (wall === "pre" || wall === "regular" || wall === "post" || wall === "overnight") {
+    // Overnight before 04:00 belongs to the prior calendar evening's completed day.
+    if (wall === "overnight") {
+      const mins = (() => {
+        const fmt = new Intl.DateTimeFormat("en-US", {
+          timeZone: "America/New_York",
+          hour: "numeric",
+          minute: "numeric",
+          hour12: false,
+        });
+        const parts = fmt.formatToParts(now);
+        const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+        const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+        return hour * 60 + minute;
+      })();
+      if (mins < 4 * 60) {
+        /* fall through to last completed */
+      } else {
+        return todayYmd;
+      }
+    } else {
+      return todayYmd;
+    }
+  }
   if (usEquityTodayRegularSessionComplete(now)) return todayYmd;
   return lastCompletedUsRegularSessionYmd(now, STOCK_DISPLAY_TZ);
 }

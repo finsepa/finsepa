@@ -61,6 +61,7 @@ import {
   previousUsTradingSessionYmd,
   usEquityTodayRegularSessionComplete,
 } from "@/lib/market/us-equity-market-session";
+import { usEquityRegularCloseHourMinute } from "@/lib/market/us-equity-exchange-holidays";
 import { getCachedSharesOutstanding } from "@/lib/market/stock-shares-outstanding";
 import { STOCK_DISPLAY_TZ, usSessionWallClockUnix } from "@/lib/market/chart-timestamp-format";
 import {
@@ -300,13 +301,14 @@ function trimIntradayToLastUsSessionDayWithExtended<T extends { timestamp: numbe
   return inWindow.filter((b) => usSessionYmdFromUnixSeconds(b.timestamp) === lastYmd);
 }
 
-/** Last completed US regular session (9:30–16:00 ET) — skips pre/post bars on the latest calendar day. */
+/** Last completed US regular session (9:30–close ET, early-close aware) — skips pre/post bars. */
 function trimIntradayToLastUsRegularSessionDay<T extends { timestamp: number }>(bars: T[]): T[] {
   if (bars.length === 0) return [];
   const regular = bars.filter((b) => {
     const ymd = usSessionYmdFromUnixSeconds(b.timestamp);
     const open = usSessionWallClockUnix(ymd, 9, 30, STOCK_DISPLAY_TZ);
-    const close = usSessionWallClockUnix(ymd, 16, 0, STOCK_DISPLAY_TZ);
+    const { hour, minute } = usEquityRegularCloseHourMinute(ymd);
+    const close = usSessionWallClockUnix(ymd, hour, minute, STOCK_DISPLAY_TZ);
     return b.timestamp >= open && b.timestamp <= close;
   });
   if (!regular.length) return trimIntradayToLatestUsSessionDay(bars);
@@ -440,7 +442,8 @@ function filterToUsRegularSessionPoints(points: StockChartPoint[]): StockChartPo
     if (!Number.isFinite(p.time)) return false;
     const ymd = usSessionYmdFromUnixSeconds(p.time);
     const open = usSessionWallClockUnix(ymd, 9, 30, STOCK_DISPLAY_TZ);
-    const close = usSessionWallClockUnix(ymd, 16, 0, STOCK_DISPLAY_TZ);
+    const { hour, minute } = usEquityRegularCloseHourMinute(ymd);
+    const close = usSessionWallClockUnix(ymd, hour, minute, STOCK_DISPLAY_TZ);
     return p.time >= open && p.time <= close;
   });
 }
@@ -1067,7 +1070,7 @@ async function load5DChartPoints(
 
   // Tiingo tip: shared 1m OHLCV soft cache (same as 1D line/candles) — skip Yahoo/EODHD fan-out.
   if (shouldUseTiingoIntradayCharts(ticker)) {
-    let pts = await loadTiingo5DLinePoints(ticker);
+    let pts = await loadTiingo5DLinePoints(ticker, now);
     if (pts.length >= 2) {
       if (!noUsSession) {
         pts = finalizeMultiDayChartPointsForSession(pts, now);
@@ -1824,6 +1827,8 @@ export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpot
   // Prior close: prefer EODHD/session cache — never Yahoo chartPreviousClose alone.
   // Fresh tips win; stale last-good never blocks authorized EODHD/WS fallbacks.
   const tipProvider = resolveLiveTipProvider(ticker);
+  // Unscoped equity map — Finsepa crypto-catalog bare tickers (BTC, ETH, …) do not tip as equities.
+  // Intentional equity collisions must call getLiveEquityTip(sym, { assetClass: "equity" }).
   const tipTiingoMapped =
     tipProvider === "tiingo" && Boolean(tiingoSymbolForEquity(dataTicker));
   const tipYahooIndex =

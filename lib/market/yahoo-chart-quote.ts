@@ -17,11 +17,11 @@ export type YahooChartLastQuote = {
   stale: boolean;
 };
 
-/** Pre / after-hours print from Yahoo chart (`includePrePost`). */
+/** Pre / after-hours / overnight print from Yahoo chart (`includePrePost`). */
 export type YahooChartExtendedHoursQuote = {
   price: number;
   quotedAtSec: number;
-  session: "pre" | "post";
+  session: "pre" | "post" | "overnight";
   /** Last regular-session print — post-market left-column close when present. */
   regularMarketPrice: number | null;
   previousClose: number | null;
@@ -69,13 +69,15 @@ function nyDayMinutesFromUnix(sec: number): number {
   return hour * 60 + minute;
 }
 
-function classifyExtendedSession(sec: number): "pre" | "post" | null {
+function classifyExtendedSession(sec: number): "pre" | "post" | "overnight" | null {
   const dayMinutes = nyDayMinutesFromUnix(sec);
   const preStart = 4 * 60;
   const regularOpen = 9 * 60 + 30;
   const regularClose = 16 * 60;
+  const postEnd = 20 * 60;
   if (dayMinutes >= preStart && dayMinutes < regularOpen) return "pre";
-  if (dayMinutes >= regularClose) return "post";
+  if (dayMinutes > regularClose && dayMinutes < postEnd) return "post";
+  if (dayMinutes >= postEnd || dayMinutes < preStart) return "overnight";
   return null;
 }
 
@@ -177,7 +179,7 @@ export async function fetchYahooChartExtendedHoursQuote(
   const previousClose = positive(meta.previousClose) ?? positive(meta.chartPreviousClose);
   const fullday = positive(meta.fulldayPrice);
 
-  let lastExt: { price: number; sec: number; session: "pre" | "post" } | null = null;
+  let lastExt: { price: number; sec: number; session: "pre" | "post" | "overnight" } | null = null;
   for (let i = closes.length - 1; i >= 0; i--) {
     const price = positive(closes[i]);
     const sec = typeof tsList[i] === "number" ? Math.floor(tsList[i]!) : null;
@@ -191,12 +193,16 @@ export async function fetchYahooChartExtendedHoursQuote(
   const wall = getUsEquityMarketSession(now);
   const nowSec = Math.floor(now.getTime() / 1000);
 
-  if (!lastExt && (wall === "pre" || wall === "post") && fullday != null) {
+  if (
+    !lastExt &&
+    (wall === "pre" || wall === "post" || wall === "overnight") &&
+    fullday != null
+  ) {
     if (regularMarketPrice == null || Math.abs(fullday - regularMarketPrice) > 0.0001) {
       lastExt = {
         price: fullday,
         sec: nowSec,
-        session: wall === "pre" ? "pre" : "post",
+        session: wall === "pre" ? "pre" : wall === "overnight" ? "overnight" : "post",
       };
     }
   }
@@ -205,7 +211,7 @@ export async function fetchYahooChartExtendedHoursQuote(
 
   let price = lastExt.price;
   if (
-    (wall === "pre" || wall === "post") &&
+    (wall === "pre" || wall === "post" || wall === "overnight") &&
     fullday != null &&
     (regularMarketPrice == null || Math.abs(fullday - regularMarketPrice) > 0.0001)
   ) {

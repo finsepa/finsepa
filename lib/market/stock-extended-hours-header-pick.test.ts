@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   isExtendedHoursQuoteTimeSec,
+  isLiveExtendedHoursPrint,
   midBidAskUsdFromQuotes,
   pickExtendedHoursCandidate,
   resolveExtendedHoursPrintFromQuoteFields,
@@ -103,5 +104,42 @@ describe("isExtendedHoursQuoteTimeSec", () => {
   it("treats pre-market 9:29 as extended and 9:30 as not", () => {
     assert.equal(isExtendedHoursQuoteTimeSec(nyWallSec("2026-12-11", 9, 29)), true);
     assert.equal(isExtendedHoursQuoteTimeSec(nyWallSec("2026-12-11", 9, 30)), false);
+  });
+});
+
+describe("isLiveExtendedHoursPrint", () => {
+  const close = nyWallSec("2026-12-11", 16, 0);
+
+  it("accepts post print equal to close when stamp is after close", () => {
+    assert.equal(
+      isLiveExtendedHoursPrint({
+        session: "post",
+        timeSec: nyWallSec("2026-12-11", 16, 30),
+        calendarCloseTs: close,
+      }),
+      true,
+    );
+  });
+
+  it("rejects frozen close stamp as overnight", () => {
+    assert.equal(
+      isLiveExtendedHoursPrint({
+        session: "overnight",
+        timeSec: close,
+        calendarCloseTs: close,
+      }),
+      false,
+    );
+  });
+
+  it("accepts pre stamp in pre window", () => {
+    assert.equal(
+      isLiveExtendedHoursPrint({
+        session: "pre",
+        timeSec: nyWallSec("2026-12-12", 5, 0),
+        calendarCloseTs: close,
+      }),
+      true,
+    );
   });
 });

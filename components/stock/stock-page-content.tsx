@@ -94,9 +94,14 @@ import {
 } from "@/lib/chart/stock-live-poll-intervals";
 import {
   usesStock1DLiveFormingSessionChart,
+  usesStock1DLiveTiingoRthChart,
   usesStock1DLiveWsMinutePipeline,
   usesStock1DLiveWsPostMarketChart,
 } from "@/lib/market/stock-1d-live-minute-chart-tickers";
+import {
+  ingestEquityLiveQuote,
+  useLiveEquityQuote,
+} from "@/lib/market/use-equity-live-quotes";
 import {
   isStock1DMultiSessionShowingCompletedDay,
   usesStock1DMultiSessionChart,
@@ -627,6 +632,9 @@ export function StockPageContent({
     stale: boolean;
   } | null>(null);
 
+  // Register focused ticker with the shared equity tip batch so watchlist/screener reuse it.
+  const sharedEquityTip = useLiveEquityQuote(ticker, true);
+
   useEffect(() => {
     setHeaderLiveSpotClient(null);
     setHeaderPriorCloseClient(null);
@@ -640,17 +648,39 @@ export function StockPageContent({
     return getUsEquityMarketSession(new Date()) === "regular";
   }, [regularSessionClock]);
 
+  // Apply a fresher shared-store tip when the batch beats the local poll (monotonic).
+  useEffect(() => {
+    if (!sharedEquityTip || sharedEquityTip.stale) return;
+    if (!isUsEquityLiveRegularSession(new Date(), liveRegularSessionActive)) return;
+    const sharedTs = sharedEquityTip.quotedAtSec;
+    const localTs = headerLiveQuote?.quotedAtSec ?? null;
+    if (sharedTs == null) return;
+    if (localTs != null && sharedTs <= localTs) return;
+    if (!(sharedEquityTip.price > 0)) return;
+    setHeaderLiveSpotClient(sharedEquityTip.price);
+    setHeaderLiveQuote({
+      quotedAtSec: sharedTs,
+      source: sharedEquityTip.source,
+      stale: sharedEquityTip.stale,
+    });
+    setHeaderQuoteAtSec(sharedTs);
+    if (sharedEquityTip.previousClose != null && sharedEquityTip.previousClose > 0) {
+      setHeaderPriorCloseClient(sharedEquityTip.previousClose);
+    }
+  }, [sharedEquityTip, liveRegularSessionActive, headerLiveQuote?.quotedAtSec]);
+
   const chartLiveSessionMinute = useMemo(() => {
     if (range !== "1D") return false;
     // JPM/TSLA: multi-session 12a–8p chart owns 1D (not the RTH WS minute pin).
     if (usesStock1DMultiSessionChart(ticker)) return false;
     const now = new Date();
     if (usesStock1DLiveWsMinutePipeline(ticker, now)) return true;
+    if (usesStock1DLiveTiingoRthChart(ticker, now)) return true;
     if (usesStock1DLiveWsPostMarketChart(ticker, now)) return true;
     if (initialPageData?.chart?.liveSessionMinute != null) {
       return initialPageData.chart.liveSessionMinute;
     }
-    return false;
+    return usesStock1DLiveFormingSessionChart(ticker, now);
   }, [range, ticker, initialPageData?.chart?.liveSessionMinute, regularSessionClock]);
 
   const atCloseHeaderMode = useMemo(
@@ -724,9 +754,32 @@ export function StockPageContent({
           p > 0 &&
           !cancelled
         ) {
-          setHeaderLiveSpotClient(p);
-          setHeaderLiveQuote({ quotedAtSec, source, stale });
-          if (quotedAtSec != null) setHeaderQuoteAtSec(quotedAtSec);
+          // Shared store: monotonic merge so watchlist / screener see the same accepted tip.
+          const accepted = source
+            ? ingestEquityLiveQuote({
+                symbol: ticker,
+                assetClass: "equity",
+                channel: "regular_live",
+                price: p,
+                previousClose:
+                  typeof prev === "number" && Number.isFinite(prev) && prev > 0 ? prev : null,
+                source,
+                stale,
+                quotedAtSec,
+                currency: "USD",
+              })
+            : null;
+          const applyPrice = accepted ? accepted.price : p;
+          const applyQuotedAt = accepted ? accepted.quotedAtSec : quotedAtSec;
+          const applySource = accepted ? accepted.source : source;
+          const applyStale = accepted ? accepted.stale : stale;
+          setHeaderLiveSpotClient(applyPrice);
+          setHeaderLiveQuote({
+            quotedAtSec: applyQuotedAt,
+            source: applySource,
+            stale: applyStale,
+          });
+          if (applyQuotedAt != null) setHeaderQuoteAtSec(applyQuotedAt);
         }
         if (typeof prev === "number" && Number.isFinite(prev) && prev > 0 && !cancelled) {
           setHeaderPriorCloseClient(prev);
@@ -843,45 +896,37 @@ export function StockPageContent({
    * (`ws` / `massive` / `yahoo` / `tiingo`). Post-market / completed multi-session still pins from
    * the extended-hours header quote so tip badge matches AH/pre price.
    */
+  const headerTipOkForChart =
+    !headerLiveQuote?.stale &&
+    (headerLiveQuote?.source === "ws" ||
+      headerLiveQuote?.source === "massive" ||
+      headerLiveQuote?.source === "yahoo" ||
+      headerLiveQuote?.source === "tiingo");
+
   const chartLiveSpotUsd = useMemo(() => {
     if (range !== "1D") return null;
     const now = new Date();
+    // Product: 1D is regular-session only — never pin EH/overnight onto the chart.
+    if (getUsEquityMarketSession(now) !== "regular") return null;
     if (usesStock1DMultiSessionChart(ticker)) {
-      if (getUsEquityMarketSession(now) === "regular") {
-        const tipOk =
-          !headerLiveQuote?.stale &&
-          (headerLiveQuote?.source === "ws" ||
-            headerLiveQuote?.source === "massive" ||
-            headerLiveQuote?.source === "yahoo" ||
-            headerLiveQuote?.source === "tiingo");
-        return tipOk ? headerLiveSpotForMerge : null;
-      }
-      const p = extendedHoursQuote?.extendedPrice;
-      return typeof p === "number" && Number.isFinite(p) && p > 0 ? p : null;
+      return headerTipOkForChart ? headerLiveSpotForMerge : null;
     }
     if (!chartLiveSessionMinute) return null;
-    if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
-      const tipOk =
-        !headerLiveQuote?.stale &&
-        (headerLiveQuote?.source === "ws" ||
-          headerLiveQuote?.source === "massive" ||
-          headerLiveQuote?.source === "yahoo" ||
-          headerLiveQuote?.source === "tiingo");
-      return tipOk ? headerLiveSpotForMerge : null;
-    }
-    if (usesStock1DLiveWsPostMarketChart(ticker, now)) {
-      const p = extendedHoursQuote?.extendedPrice;
-      return typeof p === "number" && Number.isFinite(p) && p > 0 ? p : null;
+    // WS allowlist, tip=tiingo RTH forming, or any forming-session gate — same accepted tip.
+    if (
+      usesStock1DLiveWsMinutePipeline(ticker, now) ||
+      usesStock1DLiveTiingoRthChart(ticker, now) ||
+      usesStock1DLiveFormingSessionChart(ticker, now)
+    ) {
+      return headerTipOkForChart ? headerLiveSpotForMerge : null;
     }
     return null;
   }, [
     chartLiveSessionMinute,
     range,
     ticker,
-    headerLiveQuote?.source,
-    headerLiveQuote?.stale,
+    headerTipOkForChart,
     headerLiveSpotForMerge,
-    extendedHoursQuote?.extendedPrice,
     regularSessionClock,
   ]);
 
@@ -889,50 +934,28 @@ export function StockPageContent({
   const chartLiveQuotedAtSec = useMemo(() => {
     if (range !== "1D") return null;
     const now = new Date();
-    if (usesStock1DMultiSessionChart(ticker)) {
-      if (getUsEquityMarketSession(now) === "regular") {
-        const tipOk =
-          !headerLiveQuote?.stale &&
-          (headerLiveQuote?.source === "ws" ||
-            headerLiveQuote?.source === "massive" ||
-            headerLiveQuote?.source === "yahoo" ||
-            headerLiveQuote?.source === "tiingo");
-        return tipOk ? headerLiveQuote.quotedAtSec : null;
-      }
-      return null;
-    }
-    if (!chartLiveSessionMinute) return null;
-    if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
-      const tipOk =
-        !headerLiveQuote?.stale &&
-        (headerLiveQuote?.source === "ws" ||
-          headerLiveQuote?.source === "massive" ||
-          headerLiveQuote?.source === "yahoo" ||
-          headerLiveQuote?.source === "tiingo");
-      return tipOk ? headerLiveQuote.quotedAtSec : null;
+    if (getUsEquityMarketSession(now) !== "regular") return null;
+    if (!chartLiveSessionMinute && !usesStock1DMultiSessionChart(ticker)) return null;
+    if (
+      usesStock1DMultiSessionChart(ticker) ||
+      usesStock1DLiveWsMinutePipeline(ticker, now) ||
+      usesStock1DLiveTiingoRthChart(ticker, now) ||
+      usesStock1DLiveFormingSessionChart(ticker, now)
+    ) {
+      return headerTipOkForChart ? (headerLiveQuote?.quotedAtSec ?? null) : null;
     }
     return null;
   }, [
     chartLiveSessionMinute,
     range,
     ticker,
-    headerLiveQuote?.source,
-    headerLiveQuote?.stale,
+    headerTipOkForChart,
     headerLiveQuote?.quotedAtSec,
     regularSessionClock,
   ]);
 
-  const chartLivePostMarketTailTimeUnix = useMemo(() => {
-    if (range !== "1D") return null;
-    if (usesStock1DMultiSessionChart(ticker)) {
-      const t = extendedHoursQuote?.extendedTimeUnix;
-      return typeof t === "number" && Number.isFinite(t) && t > 0 ? t : null;
-    }
-    if (!chartLiveSessionMinute) return null;
-    if (!usesStock1DLiveWsPostMarketChart(ticker, new Date())) return null;
-    const t = extendedHoursQuote?.extendedTimeUnix;
-    return typeof t === "number" && Number.isFinite(t) && t > 0 ? t : null;
-  }, [chartLiveSessionMinute, range, ticker, extendedHoursQuote?.extendedTimeUnix, regularSessionClock]);
+  // RTH-only 1D: never extend the series with a post-market EH tail pin.
+  const chartLivePostMarketTailTimeUnix = null as number | null;
 
   /** Overview Market Cap / Return never pin live share-price onto scaled series (MSFT-style prior session). */
   const overviewLiveSessionMinute = chartSeries === "price" ? chartLiveSessionMinute : false;
@@ -941,19 +964,20 @@ export function StockPageContent({
   const overviewLiveQuotedAtSec = chartSeries === "price" ? chartLiveQuotedAtSec : null;
   const overviewLivePostMarketTailTimeUnix =
     chartSeries === "price" ? chartLivePostMarketTailTimeUnix : null;
-  /** Candles: any header live spot (like crypto) — not WS-gated; AH uses extended quote. */
+  /**
+   * Candles: RTH tip only. Extended-hours prints belong in the secondary header —
+   * never pin them onto the regular-session 1D candle series.
+   */
   const candleLiveSpotUsd = useMemo(() => {
     if (!showCandles) return null;
-    if (headerLiveSpotForMerge != null) return headerLiveSpotForMerge;
-    const p = extendedHoursQuote?.extendedPrice;
-    return typeof p === "number" && Number.isFinite(p) && p > 0 ? p : null;
-  }, [showCandles, headerLiveSpotForMerge, extendedHoursQuote?.extendedPrice]);
+    if (getUsEquityMarketSession(new Date()) !== "regular") return null;
+    return headerLiveSpotForMerge;
+  }, [showCandles, headerLiveSpotForMerge, regularSessionClock]);
   const candleLiveQuotedAtSec = useMemo(() => {
     if (!showCandles) return null;
-    if (headerLiveQuote?.quotedAtSec != null) return headerLiveQuote.quotedAtSec;
-    const t = extendedHoursQuote?.extendedTimeUnix;
-    return typeof t === "number" && Number.isFinite(t) && t > 0 ? t : null;
-  }, [showCandles, headerLiveQuote?.quotedAtSec, extendedHoursQuote?.extendedTimeUnix]);
+    if (getUsEquityMarketSession(new Date()) !== "regular") return null;
+    return headerLiveQuote?.quotedAtSec ?? null;
+  }, [showCandles, headerLiveQuote?.quotedAtSec, regularSessionClock]);
 
   const sessionSpotHeaderUi = useMemo(
     () =>
@@ -1180,7 +1204,42 @@ export function StockPageContent({
         );
         if (!res.ok || cancelled) return;
         const json = (await res.json()) as { quote?: StockExtendedHoursHeader | null };
-        if (!cancelled) setExtendedHoursQuote(json.quote ?? null);
+        const quote = json.quote ?? null;
+        if (!cancelled) setExtendedHoursQuote(quote);
+        // Keep Phase 2.3 channels isolated: official close + active extended session.
+        if (quote && !cancelled) {
+          ingestEquityLiveQuote({
+            symbol: ticker,
+            assetClass: isEtf ? "etf" : "equity",
+            channel: "official_close",
+            price: quote.closePrice,
+            previousClose:
+              quote.closeChangeAbs != null ? quote.closePrice - quote.closeChangeAbs : null,
+            source: "tiingo",
+            quotedAtSec: Math.floor(Date.now() / 1000),
+          });
+          const hasPrint =
+            quote.hasLiveExtendedPrint === true ||
+            (quote.hasLiveExtendedPrint == null &&
+              Math.abs(quote.extendedPrice - quote.closePrice) >= 0.0001);
+          if (hasPrint) {
+            const channel =
+              quote.session === "pre"
+                ? "pre_market"
+                : quote.session === "overnight"
+                  ? "overnight"
+                  : "after_hours";
+            ingestEquityLiveQuote({
+              symbol: ticker,
+              assetClass: isEtf ? "etf" : "equity",
+              channel,
+              price: quote.extendedPrice,
+              previousClose: quote.closePrice,
+              source: "tiingo",
+              quotedAtSec: quote.extendedTimeUnix,
+            });
+          }
+        }
       } catch {
         if (!cancelled) setExtendedHoursQuote(null);
       } finally {
@@ -1204,6 +1263,7 @@ export function StockPageContent({
     };
   }, [
     ticker,
+    isEtf,
     showExtendedHoursHeader,
     headerMeta?.exchange,
     headerMeta?.countryIso,
@@ -1364,10 +1424,19 @@ export function StockPageContent({
     regularSessionClock,
   ]);
 
+  /**
+   * RTH: never fall back to chart/EOD price when live spot is missing — that paints prior
+   * close as "live" on warm-snapshot SSR (ETF first-paint flash). Skeleton until tip arrives.
+   */
+  const awaitingRegularLiveSpot =
+    liveRegularHeader &&
+    !mobileChartScrubActive &&
+    (headerLiveSpotForMerge == null || !Number.isFinite(headerLiveSpotForMerge));
+
   const headerDisplayPrice = mobileChartScrubActive
     ? chartUi.displayPrice
     : liveRegularHeader
-      ? (headerLiveSpotForMerge ?? chartUi.displayPrice)
+      ? (awaitingRegularLiveSpot ? null : headerLiveSpotForMerge)
       : (extendedHoursHeaderLeft?.price ?? chartUi.displayPrice);
   const headerDisplayChangeAbs = mobileChartScrubActive
     ? chartUi.displayChangeAbs
@@ -1432,6 +1501,7 @@ export function StockPageContent({
         selectionChangePct={chartUi.selectionChangePct}
         chartLoading={
           chartUi.loading ||
+          awaitingRegularLiveSpot ||
           (comparePicks.length === 0 &&
             isUsEquityExtendedHoursHeaderEligible(new Date(), liveRegularSessionActive) &&
             (headerMetaLoading || (showExtendedHoursHeader && !extendedHoursReady)))

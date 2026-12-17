@@ -249,6 +249,7 @@ export function useWatchlistEnrichedItems(options: UseWatchlistEnrichedItemsOpti
   const equityLiveQuotes = useEquityLiveQuotes(
     equityLiveEnabled && equityLiveSymbols.length > 0,
     equityLiveSymbols,
+    { priority: 2 },
   );
 
   const liveItems = useMemo(() => {
