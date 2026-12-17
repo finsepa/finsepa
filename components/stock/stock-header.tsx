@@ -313,14 +313,11 @@ export function StockHeader({
   const periodMetaRow = buildPeriodMetaRow(dateLineLabel);
   const mobilePeriodMetaRow = buildPeriodMetaRow(mobileDateLineLabel);
 
-  const hasLiveExtendedPrint =
-    extendedHours != null &&
-    (extendedHours.hasLiveExtendedPrint ??
-      Math.abs(extendedHours.extendedPrice - extendedHours.closePrice) >= 0.0001);
+  // Show pre/AH column whenever EH mode is on — flat prints still render as 0.00%.
   const showExtendedHoursColumn =
     showExtendedHours &&
     headerChartMetric === "price" &&
-    (extendedHoursLoading || hasLiveExtendedPrint);
+    (extendedHoursLoading || extendedHours != null);
 
   const priceLoadingSkeleton = (
     <div className="space-y-1" aria-busy="true" aria-label="Loading chart value">

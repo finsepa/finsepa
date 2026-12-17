@@ -526,8 +526,8 @@ function assembleExtendedHoursHeader(args: {
   const session = live.session;
   const extendedTs =
     session === "pre" ? resolvePreMarketDisplayTimeSec(live.timeSec, now) : live.timeSec;
-  // Tiingo IEX often freezes `tngoLast` at 16:00 — still return close P/L for the left
-  // column, but flag so the UI hides a fake pre/AH $0.00 row.
+  // Tiingo IEX often freezes `tngoLast` at 16:00 — left column still gets close P/L;
+  // UI shows pre/AH at 0.00% when this is false (no distinct extended print).
   const hasLiveExtendedPrint = Math.abs(extendedPrice - closePrice) >= 0.0001;
 
   return {

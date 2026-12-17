@@ -7,6 +7,7 @@ import { PreMarketEarningsIcon } from "@/components/stock/pre-market-earnings-ic
 import type { StockExtendedHoursHeader } from "@/lib/market/stock-extended-hours-header-types";
 import { ChangePctParen } from "@/components/screener/change-pct";
 import { formatSignedUsdAmountGrouped2dp, formatUsdPrice } from "@/lib/market/key-stats-basic-format";
+import { cn } from "@/lib/utils";
 
 const EXTENDED_HOURS_TIMING_ICON_PX = 14;
 
@@ -40,29 +41,32 @@ export function StockExtendedHoursPrice({ quote, loading = false, resetKey }: Pr
     );
   }
 
-  // Cash-close freeze (no real pre/AH print) — left column keeps close P/L; skip $0.00 EH.
-  const hasLiveExtendedPrint =
-    quote != null &&
-    (quote.hasLiveExtendedPrint ?? Math.abs(quote.extendedPrice - quote.closePrice) >= 0.0001);
-  if (!quote || !hasLiveExtendedPrint) return null;
+  if (!quote) return null;
 
-  const isPositive = isPositivePriceChange(quote.extendedChangeAbs, quote.extendedChangePct);
-  const changeClass = isPositive ? "text-up" : "text-down";
-  const priceText = formatUsdPrice(quote.extendedPrice);
+  // No distinct pre/AH print (tip frozen at close / missing) → still show the column at 0.00.
+  const hasLiveExtendedPrint =
+    quote.hasLiveExtendedPrint ?? Math.abs(quote.extendedPrice - quote.closePrice) >= 0.0001;
+  const displayPrice = hasLiveExtendedPrint ? quote.extendedPrice : quote.closePrice;
+  const changeAbs = hasLiveExtendedPrint ? quote.extendedChangeAbs : 0;
+  const changePct = hasLiveExtendedPrint ? quote.extendedChangePct : 0;
+  const flat = !hasLiveExtendedPrint || Math.abs(changePct) < 0.00005;
+  const isPositive = isPositivePriceChange(changeAbs, changePct);
+  const changeClass = flat ? "text-fg-muted" : isPositive ? "text-up" : "text-down";
+  const priceText = formatUsdPrice(displayPrice);
 
   return (
     <div className={extendedHoursShellClass}>
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <LiveDigitFlashText
-          value={quote.extendedPrice}
+          value={displayPrice}
           text={priceText}
           resetKey={resetKey}
           className={extendedPriceClass}
         />
         <ChangePctParen
-          absText={formatSignedUsdAmountGrouped2dp(quote.extendedChangeAbs)}
-          value={quote.extendedChangePct}
-          className={`text-[15px] font-medium tabular-nums ${changeClass}`}
+          absText={formatSignedUsdAmountGrouped2dp(changeAbs)}
+          value={changePct}
+          className={cn("text-[15px] font-medium tabular-nums", changeClass)}
         />
       </div>
       <p className="mt-0.5 flex items-center gap-1.5 text-[13px] leading-5 text-fg-muted">
