@@ -1538,11 +1538,6 @@ export async function getStockChartPointsForApi(
       logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
       return loadStockChartPointsUncached(ticker, "1D", series);
     }
-    // Tip=tiingo: uncached 1D so today's RTH bars aren't frozen on prior-session CDN cache.
-    if (series === "price" && shouldUseTiingoIntradayCharts(ticker)) {
-      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
-      return loadStockChartPointsUncached(ticker, "1D", series);
-    }
     // Live-minute allowlist outside RTH — uncached pre/AH (do not hit prior-session CDN cache).
     if (
       series === "price" &&
@@ -1552,19 +1547,29 @@ export async function getStockChartPointsForApi(
       logApi1DBranchDebug(dataTicker, now, "ws-postmarket-uncached");
       return loadStockChartPointsUncached(ticker, "1D", series);
     }
-    if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
-      requestStockMinuteBarWatch(dataTicker);
-      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
-      return loadStockChartPointsUncached(ticker, "1D", series);
-    }
-    if (isUsIntradayIndexSymbol(dataTicker) && getUsEquityMarketSession(now) === "regular") {
-      return getStockChartPoints(dataTicker, "1D", series);
-    }
     if (usesStock1DLiveWsPostMarketChart(ticker, now)) {
       logApi1DBranchDebug(dataTicker, now, "ws-postmarket-uncached");
       return loadStockChartPointsUncached(ticker, "1D", series);
     }
-    // Non-live 1D (closed / pre-market): non-allowlist share the immutable prior-session cache.
+    // Regular session: always compute fresh price 1D (Tiingo / today's EODHD / WS).
+    // Non-allowlist used to hit the immutable prior-session cache here, so RACE/SPOT kept
+    // yesterday's full day while the tip was live.
+    if (series === "price" && getUsEquityMarketSession(now) === "regular") {
+      if (usesStock1DLiveWsMinutePipeline(ticker, now)) {
+        requestStockMinuteBarWatch(dataTicker);
+      }
+      if (isUsIntradayIndexSymbol(dataTicker)) {
+        return getStockChartPoints(dataTicker, "1D", series);
+      }
+      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
+      return loadStockChartPointsUncached(ticker, "1D", series);
+    }
+    // Tip=tiingo outside RTH: still avoid prior-session freeze for mapped equities.
+    if (series === "price" && shouldUseTiingoIntradayCharts(ticker)) {
+      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
+      return loadStockChartPointsUncached(ticker, "1D", series);
+    }
+    // Closed / pre-market: non-allowlist share the immutable prior-session cache.
     logApi1DBranchDebug(dataTicker, now, "prior-session-cache");
     const priorSession = await getStockChartPoints1DPriorSession(dataTicker, series, completedSessionYmd);
     return snapStock1DToOfficialClose(dataTicker, priorSession, now);

@@ -3252,10 +3252,8 @@ export function PriceChart({
           series === "price" &&
           !holdingsStyle &&
           (regularSession
-            ? // WS allowlist + tip=tiingo RTH: no-store API replaces stale SSR/prior-session seed.
-              (usesStock1DLiveFormingSessionChart(symbol, now) && !ssrLive1DReady) ||
-              // US indices: SSR seed can be a prior session; the API serves today's intraday.
-              /\.INDX$/i.test(symbol.trim())
+            ? // RTH price 1D API is no-store and serves today — replace prior-session SSR seed.
+              !ssrLive1DReady
             : referenceTicker ||
               usesStock1DLiveWsPostMarketChart(symbol, now) ||
               usesStock1DLiveTiingoRthChart(symbol, now) ||

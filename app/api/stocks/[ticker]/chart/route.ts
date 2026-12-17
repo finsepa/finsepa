@@ -126,9 +126,16 @@ export async function GET(request: Request, { params }: Ctx) {
         !liveSessionMinute &&
         !usesStock1DLiveWsMinutePipeline(routeTicker, now) &&
         !livePostMarketChart));
+  const rthPrice1D =
+    series === "price" && range === "1D" && !cadenceDaily && getUsEquityMarketSession(now) === "regular";
   let cacheControl =
     series === "price" &&
-    (multiSession1D || liveMinuteOutsideRth || tipTiingoLiveRth || liveSessionMinute || livePostMarketChart)
+    (multiSession1D ||
+      liveMinuteOutsideRth ||
+      tipTiingoLiveRth ||
+      liveSessionMinute ||
+      livePostMarketChart ||
+      rthPrice1D)
       ? CACHE_CONTROL_PRIVATE_NO_STORE
       : priorSession1D
         ? CACHE_CONTROL_PRIVATE_SUPERINVESTOR_HOLDING_CHART
