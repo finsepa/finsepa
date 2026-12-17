@@ -29,6 +29,9 @@ export type ScreenerTableRow = {
   marketCap: string;
   pe: string;
   trend: number[];
+  /** Pre/AH vs cash close — price column subline (sun/moon + % only). */
+  extSession?: "pre" | "post" | null;
+  extChangePct?: number | null;
 };
 
 export const screenerStaticByTicker: Record<Top10Ticker, ScreenerStaticRow> = {

@@ -7,7 +7,9 @@ import { WatchlistStarToggle } from "@/components/watchlist/watchlist-star-butto
 import { IntentPrefetchLink } from "@/components/layout/intent-prefetch-link";
 import { ChangePct, formatSignedChangePct, ChangeCaretIcon } from "@/components/screener/change-pct";
 import { LiveDigitFlashText } from "@/components/chart/live-digit-flash-text";
-import { formatUsdPrice } from "@/lib/market/key-stats-basic-format";
+import { PreMarketEarningsIcon } from "@/components/stock/pre-market-earnings-icon";
+import { PostMarketEarningsIcon } from "@/components/stock/post-market-earnings-icon";
+import { formatPercentNumberGrouped2dp, formatUsdPrice } from "@/lib/market/key-stats-basic-format";
 import { CompanyLogo } from "./company-logo";
 import { TABLE_END_ALIGNED_PAD_CLASS } from "@/components/screener/screener-table-pad";
 import {
@@ -61,18 +63,75 @@ function ChangeCell({ value }: { value: number | null }) {
   return <ChangePct value={value} />;
 }
 
+/** Pre/AH % only — e.g. `+4.21%` / `-1.05%` (no price). */
+function formatExtChangePct(value: number): string {
+  const sign = value > 0 ? "+" : value < 0 ? "-" : "";
+  return `${sign}${formatPercentNumberGrouped2dp(Math.abs(value))}%`;
+}
+
+function ExtHoursPctLine({
+  session,
+  pct,
+}: {
+  session: "pre" | "post";
+  pct: number;
+}) {
+  const flat = Math.abs(pct) < 0.00005;
+  const positive = pct > 0;
+  return (
+    <div
+      className={cn(
+        "mt-0.5 inline-flex min-w-0 w-full items-center justify-end gap-1 text-[12px] font-medium leading-4 tabular-nums",
+        flat ? "text-fg-muted" : positive ? "text-up" : "text-down",
+      )}
+    >
+      {session === "pre" ? (
+        <PreMarketEarningsIcon size={12} />
+      ) : (
+        <PostMarketEarningsIcon size={12} />
+      )}
+      <span className="min-w-0 truncate">{flat ? "0.00%" : formatExtChangePct(pct)}</span>
+    </div>
+  );
+}
+
 function PriceAndChangeCell({
   price,
   change1D,
+  extSession,
+  extChangePct,
   resetKey,
 }: {
   price: number | null;
   change1D: number | null;
+  extSession?: "pre" | "post" | null;
+  extChangePct?: number | null;
   resetKey: string;
 }) {
   const hasPrice = price != null && Number.isFinite(price);
+  const hasExt =
+    (extSession === "pre" || extSession === "post") &&
+    extChangePct != null &&
+    Number.isFinite(extChangePct);
   const hasChange = change1D != null && Number.isFinite(change1D);
   const positive = (change1D ?? 0) >= 0;
+  const dayPctLine = (
+    <div
+      className={cn(
+        "mt-0.5 inline-flex min-w-0 w-full items-center justify-end gap-1 text-[12px] font-medium leading-4 tabular-nums",
+        !hasChange ? "text-fg-muted" : positive ? "text-up" : "text-down",
+      )}
+    >
+      {hasChange ? (
+        <>
+          <ChangeCaretIcon direction={positive ? "up" : "down"} />
+          <span className="min-w-0 truncate">{formatSignedChangePct(change1D!)}</span>
+        </>
+      ) : (
+        "-"
+      )}
+    </div>
+  );
   return (
     <div className={cn("min-w-0 w-full text-right", TABLE_END_ALIGNED_PAD_CLASS)}>
       <div className="min-w-0 w-full font-['Inter'] text-[14px] font-semibold leading-5 tabular-nums text-fg">
@@ -87,21 +146,54 @@ function PriceAndChangeCell({
           "-"
         )}
       </div>
-      <div
-        className={cn(
-          "mt-0.5 inline-flex min-w-0 w-full items-center justify-end gap-1 text-[12px] font-medium leading-4 tabular-nums",
-          !hasChange ? "text-fg-muted" : positive ? "text-up" : "text-down",
-        )}
-      >
-        {hasChange ? (
-          <>
-            <ChangeCaretIcon direction={positive ? "up" : "down"} />
-            <span className="min-w-0 truncate">{formatSignedChangePct(change1D!)}</span>
-          </>
-        ) : (
-          "-"
-        )}
-      </div>
+      {/* Mobile: keep last-close 1D %; EH sun/moon is an extra line when present. */}
+      {hasExt ? (
+        <>
+          {dayPctLine}
+          <ExtHoursPctLine session={extSession!} pct={extChangePct!} />
+        </>
+      ) : (
+        dayPctLine
+      )}
+    </div>
+  );
+}
+
+function DesktopPriceCell({
+  price,
+  extSession,
+  extChangePct,
+  resetKey,
+  className,
+}: {
+  price: number | null;
+  extSession?: "pre" | "post" | null;
+  extChangePct?: number | null;
+  resetKey: string;
+  className: string;
+}) {
+  const hasPrice = price != null && Number.isFinite(price);
+  const hasExt =
+    (extSession === "pre" || extSession === "post") &&
+    extChangePct != null &&
+    Number.isFinite(extChangePct);
+  // Template string (not `cn`/`twMerge`): `font-['Inter']` + `font-normal` get collapsed by
+  // tailwind-merge and caused a server/client className hydration mismatch → laggy remount.
+  return (
+    <div
+      className={`${className} font-['Inter'] text-[14px] font-normal leading-5 tabular-nums text-fg`}
+    >
+      {hasPrice ? (
+        <LiveDigitFlashText
+          value={price!}
+          text={formatUsdPrice(price!)}
+          resetKey={resetKey}
+          animate
+        />
+      ) : (
+        "-"
+      )}
+      {hasExt ? <ExtHoursPctLine session={extSession!} pct={extChangePct!} /> : null}
     </div>
   );
 }
@@ -266,23 +358,18 @@ const ScreenerDataRow = memo(function ScreenerDataRow({
             <PriceAndChangeCell
               price={item.price}
               change1D={item.change1D}
+              extSession={item.extSession}
+              extChangePct={item.extChangePct}
               resetKey={tickerKey}
             />
           </div>
-          <div
-            className={`${desktopNumericCellClass} font-['Inter'] text-[14px] font-normal leading-5 tabular-nums text-fg`}
-          >
-            {item.price != null && Number.isFinite(item.price) ? (
-              <LiveDigitFlashText
-                value={item.price}
-                text={formatUsdPrice(item.price)}
-                resetKey={tickerKey}
-                animate
-              />
-            ) : (
-              "-"
-            )}
-          </div>
+          <DesktopPriceCell
+            price={item.price}
+            extSession={item.extSession}
+            extChangePct={item.extChangePct}
+            resetKey={tickerKey}
+            className={desktopNumericCellClass}
+          />
 
           <div className={desktopNumericCellClass}>
             <ChangeCell value={item.change1D} />

@@ -1217,10 +1217,12 @@ export function StockPageContent({
     );
 
     if (extendedHoursQuote) {
+      // Prefer server EH day P/L — client prior can be Tiingo's rolled-forward
+      // previousClose (= cash close) which falsely yields 0.00.
       return {
         price: extendedHoursQuote.closePrice,
-        changeAbs: priorSessionDay?.changeAbs ?? extendedHoursQuote.closeChangeAbs,
-        changePct: priorSessionDay?.changePct ?? extendedHoursQuote.closeChangePct,
+        changeAbs: extendedHoursQuote.closeChangeAbs ?? priorSessionDay?.changeAbs ?? null,
+        changePct: extendedHoursQuote.closeChangePct ?? priorSessionDay?.changePct ?? null,
       };
     }
 
@@ -1321,6 +1323,9 @@ export function StockPageContent({
     if (chartUi.selectionActive || chartUi.isHovering) return null;
     if (range !== "1D") return range;
     if (!sessionBadgeHydrated) return null;
+    // During EH hours the left column is At-close P/L — don't label it Pre-market / AH.
+    // The live pre/AH print (when present) has its own timestamp on the right column.
+    if (showExtendedHoursHeader) return null;
     const wall = getUsEquityMarketSession(new Date());
     if (wall === "pre") return "Pre-market";
     if (wall === "regular") return "Market open";
@@ -1333,6 +1338,7 @@ export function StockPageContent({
     range,
     regularSessionClock,
     sessionBadgeHydrated,
+    showExtendedHoursHeader,
   ]);
 
   const liveRegularHeader = isUsEquityLiveRegularSession(new Date(), liveRegularSessionActive);
@@ -1427,7 +1433,10 @@ export function StockPageContent({
             (headerMetaLoading || (showExtendedHoursHeader && !extendedHoursReady)))
         }
         chartEmpty={chartUi.empty}
-        priceTimestampLabel={chartUi.priceTimestampLabel}
+        // EH left column is At close — don't let the 1D tip clock (e.g. 5:20 AM) override it.
+        priceTimestampLabel={
+          showExtendedHoursHeader && extendedHoursReady ? null : chartUi.priceTimestampLabel
+        }
         scrubPeriodLabel={chartUi.scrubPeriodLabel}
         chartHovering={chartUi.isHovering && !chartUi.selectionActive}
         headerMeta={headerMeta}

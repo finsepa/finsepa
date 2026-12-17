@@ -34,10 +34,7 @@ import {
 } from "@/lib/market/stock-ws-priority-universe";
 import { isStock1DLiveMinuteChartTicker, usesStock1DLiveWsMinutePipeline, usesStock1DLiveWsPostMarketChart } from "@/lib/market/stock-1d-live-minute-chart-tickers";
 import { usesStock1DMultiSessionChart } from "@/lib/market/stock-1d-multi-session";
-import {
-  loadStock1DMultiSessionChartPoints,
-  loadStock1DMultiSessionChartPointsForLiveMinuteAllowlist,
-} from "@/lib/market/yahoo-1d-multi-session";
+import { loadStock1DMultiSessionChartPoints } from "@/lib/market/yahoo-1d-multi-session";
 import { getLiveEquityTip } from "@/lib/market/live-equity-tip-provider";
 import { resolveLiveTipProvider } from "@/lib/market/live-tip-provider";
 import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
@@ -987,27 +984,10 @@ async function load1DChartPoints(ticker: string, now: Date, nowSec: number): Pro
   }
 
   const session = getUsEquityMarketSession(now);
-  const postMarketChart = usesStock1DLiveWsPostMarketChart(ticker, now);
 
-  // Live-minute allowlist outside RTH: Yahoo/EODHD pre+AH (mobile parity with web multi-session).
-  // Do not fall through to prior regular session — that paints yesterday’s 9:30–4p as “1D”.
+  // Outside RTH: last completed regular session only (no pre/AH on the chart).
+  // Header still shows live pre/AH via the extended-hours quote.
   if (session !== "regular") {
-    const multi = await loadStock1DMultiSessionChartPointsForLiveMinuteAllowlist(dataTicker, now);
-    if (multi.length >= 2) return multi;
-    if (postMarketChart) {
-      const points = await loadStock1DLiveWsMinuteChartPoints(dataTicker, now);
-      if (points.length >= 2) {
-        logClosed1DChartDebug({
-          ticker: dataTicker,
-          now,
-          sessionYmd: usSessionYmdFromUnixSeconds(nowSec),
-          source: "ws-regular-frozen",
-          interval: "1m",
-          points,
-        });
-        return points;
-      }
-    }
     return loadLatestTradingDay1DChartPoints(dataTicker, now, true);
   }
 

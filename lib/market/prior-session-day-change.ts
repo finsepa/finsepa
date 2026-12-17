@@ -20,9 +20,10 @@ export function priorSessionDayChangeFromCloseAndPrior(
   priorCloseUsd: number | null | undefined,
 ): PriorSessionDayChange | null {
   if (!positiveUsd(closePrice) || !positiveUsd(priorCloseUsd)) return null;
-  if (Math.abs(closePrice - priorCloseUsd) < 0.0001) {
-    return { closePrice, changeAbs: 0, changePct: 0 };
-  }
+  // Pre/AH: Tiingo/EODHD often roll `previousClose` to the cash close itself.
+  // That is not T-1 — return null so callers can fall through to performance.d1
+  // instead of painting a fake 0.00 At-close move.
+  if (Math.abs(closePrice - priorCloseUsd) < 0.0001) return null;
   const changeAbs = closePrice - priorCloseUsd;
   return {
     closePrice,

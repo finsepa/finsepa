@@ -40,7 +40,11 @@ export function StockExtendedHoursPrice({ quote, loading = false, resetKey }: Pr
     );
   }
 
-  if (!quote) return null;
+  // Cash-close freeze (no real pre/AH print) — left column keeps close P/L; skip $0.00 EH.
+  const hasLiveExtendedPrint =
+    quote != null &&
+    (quote.hasLiveExtendedPrint ?? Math.abs(quote.extendedPrice - quote.closePrice) >= 0.0001);
+  if (!quote || !hasLiveExtendedPrint) return null;
 
   const isPositive = isPositivePriceChange(quote.extendedChangeAbs, quote.extendedChangePct);
   const changeClass = isPositive ? "text-up" : "text-down";

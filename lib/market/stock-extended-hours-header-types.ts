@@ -11,4 +11,10 @@ export type StockExtendedHoursHeader = {
   /** Unix seconds — last extended-hours trade time from the provider. */
   extendedTimeUnix: number;
   extendedTimestampLabel: string;
+  /**
+   * False when the "extended" print is just the cash close (Tiingo IEX freeze).
+   * Left column still shows close P/L; hide the pre/AH column so we never paint $0.00 EH.
+   * Optional for older API payloads — UI falls back to price≠close.
+   */
+  hasLiveExtendedPrint?: boolean;
 };

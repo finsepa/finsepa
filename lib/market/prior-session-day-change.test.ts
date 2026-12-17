@@ -28,15 +28,17 @@ describe("priorSessionDayChangeFromPerformance", () => {
     assert.ok(Math.abs(day!.changePct - ((646.3 - 647.97) / 647.97) * 100) < 1e-9);
   });
 
-  it("does not keep stale green d1 when prior quote is present", () => {
+  it("rejects rolled-forward prior (equals close) and uses d1", () => {
     const day = priorSessionDayChangeFromPerformance(
       { ticker: "META", price: 647.97, d1: 2.29 },
       647.97,
     );
-    // prior equals close → fall through to d1-implied only if prior rejected;
-    // equal prior is rejected by fromCloseAndPrior's caller path via performance helper:
-    // fromClose returns flat 0 when equal — wait, we return flat 0 when equal.
     assert.ok(day);
-    assert.equal(day!.changeAbs, 0);
+    assert.equal(day!.closePrice, 647.97);
+    assert.ok(Math.abs(day!.changePct - 2.29) < 1e-9);
+  });
+
+  it("returns null from close+prior when prior equals close", () => {
+    assert.equal(priorSessionDayChangeFromCloseAndPrior(266, 266), null);
   });
 });

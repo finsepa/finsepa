@@ -507,16 +507,17 @@ function assembleExtendedHoursHeader(args: {
   } = args;
   const extendedPrice = live.price;
 
-  // Never paint a fake AH/pre row when the "extended" print is just the cash close
-  // (Tiingo IEX often freezes `tngoLast` at 16:00 — overnight that became $0.00 After-hours).
-  if (Math.abs(extendedPrice - closePrice) < 0.0001) {
-    return null;
-  }
+  // Pre: provider `previousClose` is often the cash close itself (not T-1). Drop it so
+  // day P/L can use performance.d1 instead of painting At-close 0.00.
+  const dayPrior =
+    previousClose != null && Math.abs(previousClose - closePrice) >= 0.0001
+      ? previousClose
+      : null;
 
   // Day P/L from resolved close + prior (not stale performance.price / d1).
   const priorDay =
-    priorSessionDayChangeFromCloseAndPrior(closePrice, previousClose) ??
-    priorSessionDayChangeFromPerformance(performance, previousClose) ??
+    priorSessionDayChangeFromCloseAndPrior(closePrice, dayPrior) ??
+    priorSessionDayChangeFromPerformance(performance, dayPrior) ??
     priorSessionDayChangeFromPerformance(performance, null);
 
   const closeTs = resolveAtCloseUnixForExtendedQuote(live, calendarCloseTs, STOCK_DISPLAY_TZ);
@@ -525,6 +526,9 @@ function assembleExtendedHoursHeader(args: {
   const session = live.session;
   const extendedTs =
     session === "pre" ? resolvePreMarketDisplayTimeSec(live.timeSec, now) : live.timeSec;
+  // Tiingo IEX often freezes `tngoLast` at 16:00 — still return close P/L for the left
+  // column, but flag so the UI hides a fake pre/AH $0.00 row.
+  const hasLiveExtendedPrint = Math.abs(extendedPrice - closePrice) >= 0.0001;
 
   return {
     session,
@@ -537,6 +541,7 @@ function assembleExtendedHoursHeader(args: {
     extendedChangePct,
     extendedTimeUnix: extendedTs,
     extendedTimestampLabel: formatStockExtendedHoursSessionLabel(session, extendedTs, STOCK_DISPLAY_TZ),
+    hasLiveExtendedPrint,
   };
 }
 
@@ -598,12 +603,13 @@ export async function buildStockExtendedHoursHeaderQuote(
       tip.previousClose ??
       tiingoPrior ??
       null;
+    // Pre: cash close is last RTH print — never use tiingoPrior (that's the day-before prior).
     const closePrice =
       wallSession === "pre" || tip.session === "pre"
         ? positiveUsd(sessionCloseUsd) ??
-          tiingoPrior ??
+          tiingoClose ??
           positiveUsd(performance?.price) ??
-          tip.previousClose
+          tip.regularMarketPrice
         : tiingoClose ??
           (positiveUsd(sessionCloseUsd) != null &&
           prior != null &&
@@ -626,45 +632,63 @@ export async function buildStockExtendedHoursHeaderQuote(
   }
 
   const row = await fetchEodhdUsQuoteDelayed(dataTicker);
-  if (!row) return null;
+  const live = row ? resolveExtendedHoursLiveQuote(row, calendarCloseTs, now) : null;
 
-  const live = resolveExtendedHoursLiveQuote(row, calendarCloseTs, now);
-  if (!live) return null;
+  if (live) {
+    const extendedPrice = live.price;
+    // Overnight EODHD `previousClosePrice` is today's cash close — not the prior day.
+    // Prefer Tiingo prevClose for the left-column day %.
+    const priorForDay = tiingoPrior;
+    const eodhdPrevious = positiveUsd(row!.previousClosePrice);
 
-  const extendedPrice = live.price;
-  // Overnight EODHD `previousClosePrice` is today's cash close — not the prior day.
-  // Prefer Tiingo prevClose for the left-column day %.
-  const priorForDay = tiingoPrior;
-  const eodhdPrevious = positiveUsd(row.previousClosePrice);
+    const closePrice =
+      wallSession === "pre"
+        ? resolvePriorSessionCloseUsd(performance, row!, sessionCloseUsd)
+        : tiingoClose ??
+          resolveRegularSessionCloseUsd(
+            row!,
+            extendedPrice,
+            performance,
+            sessionCloseUsd,
+            priorForDay,
+          );
+    if (closePrice != null) {
+      // Day-P/L prior: Tiingo first. Never use EODHD previousClose overnight when it matches
+      // the cash close we just resolved (that field rolled forward).
+      let previousClose = priorForDay;
+      if (
+        previousClose == null &&
+        eodhdPrevious != null &&
+        Math.abs(eodhdPrevious - closePrice) > 0.0001
+      ) {
+        previousClose = eodhdPrevious;
+      }
 
-  const closePrice =
-    wallSession === "pre"
-      ? resolvePriorSessionCloseUsd(performance, row, sessionCloseUsd)
-      : tiingoClose ??
-        resolveRegularSessionCloseUsd(
-          row,
-          extendedPrice,
-          performance,
-          sessionCloseUsd,
-          priorForDay,
-        );
-  if (closePrice == null) return null;
-
-  // Day-P/L prior: Tiingo first. Never use EODHD previousClose overnight when it matches
-  // the cash close we just resolved (that field rolled forward).
-  let previousClose = priorForDay;
-  if (
-    previousClose == null &&
-    eodhdPrevious != null &&
-    Math.abs(eodhdPrevious - closePrice) > 0.0001
-  ) {
-    previousClose = eodhdPrevious;
+      return assembleExtendedHoursHeader({
+        live,
+        closePrice,
+        previousClose,
+        performance,
+        calendarCloseTs,
+        now,
+        liveRegularSessionActive,
+      });
+    }
   }
 
+  // No distinct pre/AH print (or providers quiet) — still ship close P/L for the left column.
+  const closeOnly =
+    (wallSession === "pre"
+      ? positiveUsd(sessionCloseUsd) ?? tiingoClose ?? positiveUsd(performance?.price)
+      : tiingoClose ?? positiveUsd(sessionCloseUsd) ?? positiveUsd(performance?.price)) ?? null;
+  const priorOnly = tiingoPrior;
+  if (closeOnly == null) return null;
+  const session: "pre" | "post" =
+    wallSession === "pre" ? "pre" : wallSession === "post" ? "post" : "post";
   return assembleExtendedHoursHeader({
-    live,
-    closePrice,
-    previousClose,
+    live: { price: closeOnly, timeSec: calendarCloseTs, session },
+    closePrice: closeOnly,
+    previousClose: priorOnly,
     performance,
     calendarCloseTs,
     now,

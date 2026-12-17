@@ -4,20 +4,11 @@ import {
   usSessionYmdFromUnixSeconds,
 } from "@/lib/market/chart-timestamp-format";
 import type { Stock1DSessionPhase, StockChartPoint } from "@/lib/market/stock-chart-types";
-import { resolveLiveTipProvider } from "@/lib/market/live-tip-provider";
-import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
-import { tiingoSymbolForEquity } from "@/lib/market/tiingo-equity-symbol";
-import { usesTiingoLiveStockSpot } from "@/lib/market/tiingo-live-tickers";
-import {
-  resolveStockDataTicker,
-  usesStockFeelTestMultiSessionChart,
-} from "@/lib/market/stock-feel-test-aliases";
 import {
   getUsEquityMarketSession,
   lastCompletedUsRegularSessionYmd,
   usEquityTodayRegularSessionComplete,
 } from "@/lib/market/us-equity-market-session";
-import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
 
 /** Legacy midnight start — retained for callers that force a full calendar-day window. */
 export const STOCK_1D_MULTI_SESSION_AXIS_START_HOUR = 0;
@@ -52,9 +43,6 @@ export function stock1DMultiSessionAxisSlots(
   if (!fromPre) return STOCK_1D_MULTI_SESSION_AXIS_SLOTS;
   return STOCK_1D_MULTI_SESSION_AXIS_SLOTS.filter((s) => s.hour >= STOCK_1D_MULTI_SESSION_PRE_START_HOUR);
 }
-
-/** Temporary overnight/feel test — plain TSLA/JPM use multi-session 1D too. */
-const MULTI_SESSION_TEST_UNDERLYINGS = new Set(["TSLA", "JPM"]);
 
 function nyDayMinutes(sec: number): number {
   const fmt = new Intl.DateTimeFormat("en-US", {
@@ -189,29 +177,12 @@ export function stock1DMultiSessionPhaseFirstPoint(
 }
 
 /**
- * Robinhood-style calendar-day 1D (12a–8p).
- * Feel-test aliases + plain TSLA/JPM overnight test + env Yahoo/Massive tip allowlists.
+ * Robinhood-style calendar-day 1D (pre–AH on one axis).
+ *
+ * Off for all stocks: pre/AH on the chart looks sparse for most names. 1D shows the last
+ * regular session instead. Header dual-column pre/AH is unchanged (extended-hours quote).
  */
-export function usesStock1DMultiSessionChart(ticker: string): boolean {
-  if (usesStockFeelTestMultiSessionChart(ticker)) return true;
-  const underlying = resolveStockDataTicker(ticker);
-  if (MULTI_SESSION_TEST_UNDERLYINGS.has(underlying)) return true;
-  // Global Tiingo tip → all mapped US equities/ETFs use multi-session 1D (Tiingo 1m bars).
-  if (resolveLiveTipProvider(ticker) === "tiingo" && tiingoSymbolForEquity(underlying)) {
-    return true;
-  }
-  // `LIVE_TIP_PROVIDER` only swaps vendor; Yahoo/Massive/Tiingo allowlists still gate surfaces.
-  // Cash indices (`.INDX`) are excluded — no real pre/AH tape; index pages stay RTH-only.
-  if (/\.INDX$/i.test(underlying) || /\.INDX$/i.test(ticker)) return false;
-  if (
-    usesYahooLiveStockSpot(ticker) ||
-    usesMassiveLiveStockSpot(ticker) ||
-    usesTiingoLiveStockSpot(ticker)
-  ) {
-    return true;
-  }
-  // IWM (Russell proxy on index cards) may still multi-session via stock/Tiingo gates above —
-  // do not treat YAHOO_LIVE_INDICES as multi-session for cash indices.
+export function usesStock1DMultiSessionChart(_ticker: string): boolean {
   return false;
 }
 

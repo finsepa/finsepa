@@ -1,7 +1,15 @@
 "use client";
 
 import { ChevronLeft } from "@/lib/icons";
-import { useCallback, useEffect, useMemo, useState, useTransition, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  useTransition,
+  type ReactNode,
+} from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import type { CryptoTop10Row } from "@/lib/market/crypto-top10";
@@ -182,17 +190,30 @@ function StocksTabBody({
     [companiesRows],
   );
   const equityLiveQuotes = useEquityLiveQuotes(equityLiveEnabled, equityLiveSymbols);
+  // Defer tip overlay until after hydration — wall-clock session + live quotes must not
+  // disagree with SSR HTML (hydration mismatch remounts the whole table → lag).
+  const liveOverlayReady = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
   const liveCompaniesRows = useMemo(
-    () => overlayEquityScreenerRows(companiesRows, equityLiveEnabled ? equityLiveQuotes : null),
-    [companiesRows, equityLiveEnabled, equityLiveQuotes],
+    () =>
+      overlayEquityScreenerRows(
+        companiesRows,
+        // After hydrate: `{}` so missing tips still get sun/moon + 0.00% (null = SSR skip).
+        liveOverlayReady && equityLiveEnabled ? (equityLiveQuotes ?? {}) : null,
+      ),
+    [companiesRows, equityLiveEnabled, equityLiveQuotes, liveOverlayReady],
   );
   const liveGainersLosers = useMemo(() => {
-    if (!gainersLosers || !equityLiveEnabled) return gainersLosers;
+    if (!gainersLosers || !equityLiveEnabled || !liveOverlayReady) return gainersLosers;
+    const quotes = equityLiveQuotes ?? {};
     return {
-      gainers: overlayEquityScreenerRows(gainersLosers.gainers, equityLiveQuotes),
-      losers: overlayEquityScreenerRows(gainersLosers.losers, equityLiveQuotes),
+      gainers: overlayEquityScreenerRows(gainersLosers.gainers, quotes),
+      losers: overlayEquityScreenerRows(gainersLosers.losers, quotes),
     };
-  }, [gainersLosers, equityLiveEnabled, equityLiveQuotes]);
+  }, [gainersLosers, equityLiveEnabled, equityLiveQuotes, liveOverlayReady]);
 
   const isSectorsDrill = stocksSubTab === "Sectors" && companiesSectorFilter != null;
   const isIndustriesDrill = stocksSubTab === "Industries" && companiesIndustryFilter != null;

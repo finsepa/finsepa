@@ -313,8 +313,14 @@ export function StockHeader({
   const periodMetaRow = buildPeriodMetaRow(dateLineLabel);
   const mobilePeriodMetaRow = buildPeriodMetaRow(mobileDateLineLabel);
 
+  const hasLiveExtendedPrint =
+    extendedHours != null &&
+    (extendedHours.hasLiveExtendedPrint ??
+      Math.abs(extendedHours.extendedPrice - extendedHours.closePrice) >= 0.0001);
   const showExtendedHoursColumn =
-    showExtendedHours && headerChartMetric === "price" && (extendedHoursLoading || extendedHours != null);
+    showExtendedHours &&
+    headerChartMetric === "price" &&
+    (extendedHoursLoading || hasLiveExtendedPrint);
 
   const priceLoadingSkeleton = (
     <div className="space-y-1" aria-busy="true" aria-label="Loading chart value">
