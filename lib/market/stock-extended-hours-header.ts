@@ -35,15 +35,18 @@ import { resolveUsEquityLiveRegularSessionActive } from "@/lib/market/us-equity-
 import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 import { usesYahooLiveStockSpot } from "@/lib/market/yahoo-live-tickers";
 import {
+  extendedHoursTipProviderOrder,
   isExtendedHoursQuoteTimeSec,
   isLiveExtendedHoursPrint,
   midBidAskUsdFromQuotes,
   pickExtendedHoursCandidate,
   type ExtQuoteCandidate,
   type ExtQuoteKind,
+  type ExtTipProvider,
 } from "@/lib/market/stock-extended-hours-pick";
 
 export {
+  extendedHoursTipProviderOrder,
   isExtendedHoursQuoteTimeSec,
   isLiveExtendedHoursPrint,
 } from "@/lib/market/stock-extended-hours-pick";
@@ -389,7 +392,7 @@ type TipExtendedLive = {
 };
 
 /**
- * Allowlisted feel-test tips (Yahoo JPM / Massive TSLA) — prefer over EODHD delayed eth.
+ * Allowlisted / tip-provider EH prints — prefer configured tip; fall through to EODHD eth.
  */
 async function resolveAllowlistExtendedHoursLive(
   ticker: string,
@@ -409,89 +412,82 @@ async function resolveAllowlistExtendedHoursLive(
   const isOvernightExtPrint = (quotedAtSec: number) =>
     quotedAtSec > regularCloseSec && isExtendedHoursQuoteTimeSec(quotedAtSec);
 
-  if (wantMassive) {
+  const tryMassive = async (): Promise<TipExtendedLive | null> => {
+    if (!wantMassive) return null;
     const q = await fetchMassiveUsStockLiveQuote(dataTicker);
-    if (q) {
-      const fromStamp = inferExtendedHoursSessionFromEthTime(q.quotedAtSec, now);
-      const stampIsExt = isExtendedHoursQuoteTimeSec(q.quotedAtSec);
+    if (!q) return null;
+    const fromStamp = inferExtendedHoursSessionFromEthTime(q.quotedAtSec, now);
+    const stampIsExt = isExtendedHoursQuoteTimeSec(q.quotedAtSec);
 
-      let session: "pre" | "post" | "overnight" | null = null;
-      if (wall === "pre") {
-        if (!stampIsExt) {
-          const anchor = q.previousClose;
-          if (anchor != null && Math.abs(q.price - anchor) < 0.0001) {
-            /* fall through — frozen at prior close */
-          } else {
-            session = "pre";
-          }
+    let session: "pre" | "post" | "overnight" | null = null;
+    if (wall === "pre") {
+      if (!stampIsExt) {
+        const anchor = q.previousClose;
+        if (anchor != null && Math.abs(q.price - anchor) < 0.0001) {
+          /* fall through — frozen at prior close */
         } else {
           session = "pre";
         }
-      } else if (wall === "post") {
-        // Same rule as Tiingo: 16:00 cash-close freeze must not win the tip.
-        if (stampIsExt && q.quotedAtSec > regularCloseSec) {
-          session = fromStamp === "overnight" ? "overnight" : "post";
-        } else if (!stampIsExt) {
-          const anchor = q.dayClose ?? q.previousClose;
-          if (anchor == null || Math.abs(q.price - anchor) >= 0.0001) {
-            session = "post";
-          }
+      } else {
+        session = "pre";
+      }
+    } else if (wall === "post") {
+      // Same rule as Tiingo: 16:00 cash-close freeze must not win the tip.
+      if (stampIsExt && q.quotedAtSec > regularCloseSec) {
+        session = fromStamp === "overnight" ? "overnight" : "post";
+      } else if (!stampIsExt) {
+        const anchor = q.dayClose ?? q.previousClose;
+        if (anchor == null || Math.abs(q.price - anchor) >= 0.0001) {
+          session = "post";
         }
-      } else if (
-        (wall === "overnight" || wall === "closed") &&
-        isOvernightExtPrint(q.quotedAtSec)
-      ) {
-        // Only accept a real extended stamp — never a frozen RTH close as overnight.
-        session = fromStamp === "pre" ? "overnight" : fromStamp;
       }
-      if (session) {
-        return {
-          price: q.price,
-          timeSec: stampIsExt ? q.quotedAtSec : Math.floor(now.getTime() / 1000),
-          session,
-          regularMarketPrice: q.dayClose,
-          previousClose: q.previousClose,
-        };
-      }
+    } else if ((wall === "overnight" || wall === "closed") && isOvernightExtPrint(q.quotedAtSec)) {
+      // Only accept a real extended stamp — never a frozen RTH close as overnight.
+      session = fromStamp === "pre" ? "overnight" : fromStamp;
     }
-  }
+    if (!session) return null;
+    return {
+      price: q.price,
+      timeSec: stampIsExt ? q.quotedAtSec : Math.floor(now.getTime() / 1000),
+      session,
+      regularMarketPrice: q.dayClose,
+      previousClose: q.previousClose,
+    };
+  };
 
-  if (wantTiingo) {
+  const tryTiingo = async (): Promise<TipExtendedLive | null> => {
+    if (!wantTiingo) return null;
     const q = await fetchTiingoUsStockLiveQuote(dataTicker);
-    if (q) {
-      const fromStamp = inferExtendedHoursSessionFromEthTime(q.quotedAtSec, now);
-      const stampIsExt = isExtendedHoursQuoteTimeSec(q.quotedAtSec);
-      let session: "pre" | "post" | "overnight" | null = null;
-      if (wall === "pre") {
-        // Pre: trust an ext stamp, or a print off prior close (pre gap) without a stamp.
-        session =
-          stampIsExt || Math.abs(q.price - (q.previousClose ?? q.price)) >= 0.0001 ? "pre" : null;
-      } else if (wall === "post") {
-        // Post: only trust stamps strictly after 16:00. A 16:00 cash-close freeze must
-        // fall through to EODHD eth — otherwise extended === close → After-hours $0.00.
-        if (stampIsExt && q.quotedAtSec > regularCloseSec) {
-          session = fromStamp === "overnight" ? "overnight" : "post";
-        }
-      } else if (
-        (wall === "overnight" || wall === "closed") &&
-        isOvernightExtPrint(q.quotedAtSec)
-      ) {
-        // IEX often freezes `tngoLast` at the 16:00 close overnight — don't paint that as AH/ON.
-        session = fromStamp === "pre" ? "overnight" : fromStamp;
+    if (!q) return null;
+    const fromStamp = inferExtendedHoursSessionFromEthTime(q.quotedAtSec, now);
+    const stampIsExt = isExtendedHoursQuoteTimeSec(q.quotedAtSec);
+    let session: "pre" | "post" | "overnight" | null = null;
+    if (wall === "pre") {
+      // Pre: trust an ext stamp, or a print off prior close (pre gap) without a stamp.
+      session =
+        stampIsExt || Math.abs(q.price - (q.previousClose ?? q.price)) >= 0.0001 ? "pre" : null;
+    } else if (wall === "post") {
+      // Post: only trust stamps strictly after 16:00. A 16:00 cash-close freeze must
+      // fall through to EODHD eth — otherwise extended === close → After-hours $0.00.
+      if (stampIsExt && q.quotedAtSec > regularCloseSec) {
+        session = fromStamp === "overnight" ? "overnight" : "post";
       }
-      if (session) {
-        return {
-          price: q.price,
-          timeSec: stampIsExt ? q.quotedAtSec : Math.floor(now.getTime() / 1000),
-          session,
-          regularMarketPrice: null,
-          previousClose: q.previousClose,
-        };
-      }
+    } else if ((wall === "overnight" || wall === "closed") && isOvernightExtPrint(q.quotedAtSec)) {
+      // IEX often freezes `tngoLast` at the 16:00 close overnight — don't paint that as AH/ON.
+      session = fromStamp === "pre" ? "overnight" : fromStamp;
     }
-  }
+    if (!session) return null;
+    return {
+      price: q.price,
+      timeSec: stampIsExt ? q.quotedAtSec : Math.floor(now.getTime() / 1000),
+      session,
+      regularMarketPrice: null,
+      previousClose: q.previousClose,
+    };
+  };
 
-  if (wantYahoo && usesYahooLiveStockSpot(sym)) {
+  const tryYahoo = async (): Promise<TipExtendedLive | null> => {
+    if (!wantYahoo || !usesYahooLiveStockSpot(sym)) return null;
     const q = await getLiveEquityExtendedHoursQuote(dataTicker, now);
     if (!q) return null;
     return {
@@ -501,6 +497,17 @@ async function resolveAllowlistExtendedHoursLive(
       regularMarketPrice: q.regularMarketPrice,
       previousClose: q.previousClose,
     };
+  };
+
+  const runners: Record<ExtTipProvider, () => Promise<TipExtendedLive | null>> = {
+    tiingo: tryTiingo,
+    massive: tryMassive,
+    yahoo: tryYahoo,
+  };
+
+  for (const provider of extendedHoursTipProviderOrder(tipProvider)) {
+    const live = await runners[provider]();
+    if (live) return live;
   }
 
   return null;

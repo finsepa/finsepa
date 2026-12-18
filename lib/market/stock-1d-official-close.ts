@@ -1,38 +1,59 @@
 import "server-only";
 
-import { usSessionWallClockUnix } from "@/lib/market/chart-timestamp-format";
+import { fetchEodhdEodDaily } from "@/lib/market/eodhd-eod";
 import type { StockChartPoint } from "@/lib/market/stock-chart-types";
-import { readUsQuotesBulkMap, usQuotesBulkKey } from "@/lib/market/us-quotes-bulk";
+import { getStockPerformance } from "@/lib/market/stock-performance";
+import { pinCompletedSession1DOfficialClose } from "@/lib/market/stock-1d-official-close-shared";
 
-const NY_YMD = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
-
-/** Bars ending earlier than this before 16:00 (half days, sparse feeds) are left untouched. */
-const MAX_LAST_BAR_GAP_SEC = 15 * 60;
+export { pinCompletedSession1DOfficialClose } from "@/lib/market/stock-1d-official-close-shared";
 
 /**
- * Intraday bars miss the closing auction, so thin listings end the 1D line cents away from the official close
- * the header shows. For a finished session, pin the 16:00 point to the close from the bulk quote snapshot.
+ * Resolve the authoritative regular-session official close for `sessionYmd`.
+ * Prefer EODHD daily EOD for that exact trading date (same family as header / performance).
+ * Do **not** use delayed bulk last-trade snapshots — those can disagree with the auction close
+ * and would mislabel the chart tip as the official close.
+ */
+async function resolveOfficialCloseUsdForSession(
+  ticker: string,
+  sessionYmd: string,
+): Promise<number | null> {
+  try {
+    const bars = await fetchEodhdEodDaily(ticker, sessionYmd, sessionYmd);
+    const exact = bars?.find((b) => b.date === sessionYmd);
+    if (exact && exact.close > 0 && Number.isFinite(exact.close)) return exact.close;
+  } catch {
+    /* fall through */
+  }
+
+  try {
+    const perf = await getStockPerformance(ticker);
+    const price = perf?.price;
+    if (price == null || !(price > 0) || !Number.isFinite(price)) return null;
+    return price;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Intraday bars miss the closing auction, so 1D lines can end cents–dollars away from the
+ * official close the header shows. For a finished session, pin the 16:00 point to the
+ * authoritative official close (EOD for that session date, else performance close).
  */
 export async function snapStock1DToOfficialClose(
   ticker: string,
   points: StockChartPoint[],
   now: Date = new Date(),
+  officialCloseUsd?: number | null,
 ): Promise<StockChartPoint[]> {
   const last = points[points.length - 1];
   const ymd = last?.sessionDate;
   if (!last || !ymd) return points;
 
-  const closeSec = usSessionWallClockUnix(ymd, 16, 0);
-  if (now.getTime() / 1000 < closeSec + 60) return points;
-  // Leave post-market tails alone, and sparse/half-day sessions whose last bar is nowhere near 16:00.
-  if (last.time > closeSec || last.time < closeSec - MAX_LAST_BAR_GAP_SEC) return points;
-
-  const quote = (await readUsQuotesBulkMap())?.get(usQuotesBulkKey(ticker));
-  if (!quote?.tsSec || NY_YMD.format(new Date(quote.tsSec * 1000)) !== ymd) return points;
-  if (Math.abs(quote.price - last.value) < 1e-9) return points;
-
-  if (last.time === closeSec) {
-    return [...points.slice(0, -1), { ...last, value: quote.price }];
-  }
-  return [...points, { ...last, time: closeSec, value: quote.price }];
+  const resolved =
+    officialCloseUsd != null && officialCloseUsd > 0 && Number.isFinite(officialCloseUsd)
+      ? officialCloseUsd
+      : await resolveOfficialCloseUsdForSession(ticker, ymd);
+  if (resolved == null) return points;
+  return pinCompletedSession1DOfficialClose(points, resolved, now);
 }

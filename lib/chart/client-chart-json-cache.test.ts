@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 
 import {
+  clearChartIntentPrefetchForTests,
   clearChartJsonCacheForTests,
   fetchChartJsonCached,
+  prefetchChartJsonOnIntent,
   primeChartJsonCache,
 } from "@/lib/chart/client-chart-json-cache";
 
@@ -99,5 +101,30 @@ describe("fetchChartJsonCached allowStale", () => {
     const kept = await p2;
     assert.equal(fetches, 1);
     assert.equal(kept?.points[0]?.value, 7);
+  });
+});
+
+describe("prefetchChartJsonOnIntent", () => {
+  afterEach(() => {
+    mock.restoreAll();
+    clearChartIntentPrefetchForTests();
+    clearChartJsonCacheForTests();
+  });
+
+  it("debounces rapid intent calls to the last path only", async () => {
+    const calls: string[] = [];
+    mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    prefetchChartJsonOnIntent("/api/stocks/AAPL/chart?range=1M&series=price", 60_000);
+    prefetchChartJsonOnIntent("/api/stocks/AAPL/chart?range=6M&series=price", 60_000);
+    prefetchChartJsonOnIntent("/api/stocks/AAPL/chart?range=1Y&series=price", 60_000);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.includes("range=1Y"));
   });
 });

@@ -127,6 +127,10 @@ import {
 } from "@/lib/portfolio/portfolio-storage";
 import { computePublicPortfolioListingMetrics, withListingOwner } from "@/lib/portfolio/public-listing-metrics";
 import { buildPublicListingSnapshot } from "@/lib/portfolio/public-listing-snapshot";
+import {
+  fetchPortfolioWorkspaceCoalesced,
+  invalidatePortfolioWorkspaceClientCache,
+} from "@/lib/portfolio/client-request-coalesce";
 import { dispatchPublicListingsChanged, putPublicPortfolioListingRequest } from "@/lib/portfolio/sync-public-listing-client";
 import { applyLivePricesToHoldings } from "@/lib/portfolio/apply-live-prices-to-holdings";
 import {
@@ -214,6 +218,7 @@ async function persistWorkspaceStateToCloud(
   }
 
   if (putRes.ok && putBody?.ok !== false && putBody?.warning !== "db_unavailable") {
+    invalidatePortfolioWorkspaceClientCache();
     return {
       ok: true,
       updatedAt: typeof putBody?.updatedAt === "string" ? putBody.updatedAt : null,
@@ -1306,10 +1311,14 @@ export function PortfolioWorkspaceProvider({
         let fetchTimeoutId: number | undefined;
         try {
           fetchTimeoutId = window.setTimeout(() => controller.abort(), 15_000);
-          const res = await fetch("/api/portfolio/workspace", {
-            credentials: "include",
-            signal: controller.signal,
-          });
+          const res = await Promise.race([
+            fetchPortfolioWorkspaceCoalesced(userId),
+            new Promise<never>((_, reject) => {
+              controller.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
+                once: true,
+              });
+            }),
+          ]);
           if (fetchTimeoutId !== undefined) {
             window.clearTimeout(fetchTimeoutId);
             fetchTimeoutId = undefined;

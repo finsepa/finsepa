@@ -3,6 +3,18 @@
  * builder and unit tests.
  */
 
+export type ExtTipProvider = "tiingo" | "massive" | "yahoo";
+
+/**
+ * Extended-hours tip providers in preference order for the configured tip.
+ * When tip=tiingo, Tiingo is attempted before Massive/Yahoo.
+ */
+export function extendedHoursTipProviderOrder(tipProvider: ExtTipProvider): ExtTipProvider[] {
+  if (tipProvider === "tiingo") return ["tiingo", "massive", "yahoo"];
+  if (tipProvider === "massive") return ["massive", "tiingo", "yahoo"];
+  return ["yahoo", "massive", "tiingo"];
+}
+
 export type ExtQuoteKind = "trade" | "quote";
 
 export type ExtQuoteCandidate = {

@@ -43,6 +43,7 @@ export function SegmentedControl<T extends string>({
   options,
   value,
   onChange,
+  onOptionIntent,
   size = "md",
   fullWidth = false,
   "aria-label": ariaLabel,
@@ -51,6 +52,11 @@ export function SegmentedControl<T extends string>({
   options: readonly SegmentedControlOption<T>[];
   value: T;
   onChange: (next: T) => void;
+  /**
+   * Hover / keyboard focus on a segment (Phase 2.6.2 chart intent prefetch).
+   * Callers should debounce fan-out; inactive/disabled segments are skipped.
+   */
+  onOptionIntent?: (next: T) => void;
   size?: SegmentedControlSize;
   /** When true, the track spans 100% width and each segment shares space equally (button group). */
   fullWidth?: boolean;
@@ -167,6 +173,14 @@ export function SegmentedControl<T extends string>({
             onClick={() => {
               if (opt.disabled) return;
               onChange(opt.value);
+            }}
+            onPointerEnter={() => {
+              if (opt.disabled || !onOptionIntent || active) return;
+              onOptionIntent(opt.value);
+            }}
+            onFocus={() => {
+              if (opt.disabled || !onOptionIntent || active) return;
+              onOptionIntent(opt.value);
             }}
             aria-pressed={active}
             aria-label={opt["aria-label"]}

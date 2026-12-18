@@ -19,6 +19,7 @@ import { CryptoComparePicker } from "@/components/crypto/crypto-compare-picker";
 import { MiniTable } from "@/components/stock/mini-table";
 import { StockCompareReturnChart } from "@/components/stock/stock-compare-return-chart";
 import { LogoSkeleton, SkeletonBox } from "@/components/markets/skeleton";
+import { prefetchChartJsonOnIntent } from "@/lib/chart/client-chart-json-cache";
 import { ChartControls } from "@/components/stock/chart-controls";
 import { ChartScreenshotDownloadModal } from "@/components/chart/chart-screenshot-download-modal";
 import { topbarSquircleIconClass } from "@/components/design-system/topbar-control-classes";
@@ -628,6 +629,11 @@ export function CryptoPageContent({
         <ChartControls
           activeRange={range}
           onRangeChange={setRange}
+          onRangeIntent={(next) => {
+            if (next === range || showCandles) return;
+            const path = `/api/crypto/${encodeURIComponent(symUpper)}/chart?range=${encodeURIComponent(cryptoChartApiRangeParam(next))}&series=${encodeURIComponent(chartSeries)}`;
+            prefetchChartJsonOnIntent(path, next === "1D" || next === "5D" ? 30_000 : 60_000);
+          }}
           rangeLabels={cryptoChartRangeLabels({ live24h: isLiveCrypto })}
           chartSeries={chartSeries}
           onChartSeriesChange={setChartSeries}
@@ -643,6 +649,7 @@ export function CryptoPageContent({
                 value={candleInterval}
                 onChange={setCandleInterval}
                 liveIntraday={isLiveCrypto}
+                symbol={symUpper}
               />
             ) : undefined
           }
@@ -652,6 +659,7 @@ export function CryptoPageContent({
                 value={candleInterval}
                 onChange={setCandleInterval}
                 liveIntraday={isLiveCrypto}
+                symbol={symUpper}
                 fullWidth
               />
             ) : undefined

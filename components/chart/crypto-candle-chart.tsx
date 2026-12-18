@@ -20,7 +20,7 @@ import { SegmentedControl, type SegmentedControlOption } from "@/components/desi
 import { CandleChartSkeleton } from "@/components/ui/chart-skeleton";
 import {
   fetchChartJsonCached,
-  prefetchChartJsonWhenIdle,
+  prefetchChartJsonOnIntent,
   primeChartJsonCache,
 } from "@/lib/chart/client-chart-json-cache";
 import { CHART_PLOT_BACKGROUND_CLASS } from "@/lib/chart/fundamentals-chart-surface";
@@ -133,12 +133,15 @@ export function CryptoCandleIntervalControl({
   value,
   onChange,
   liveIntraday,
+  symbol,
   fullWidth = false,
 }: {
   value: CryptoCandleInterval;
   onChange: (interval: CryptoCandleInterval) => void;
   /** Coins with a live minute feed get intraday intervals. */
   liveIntraday: boolean;
+  /** When set, hover/focus warms that interval’s candle JSON (debounced). */
+  symbol?: string;
   fullWidth?: boolean;
 }) {
   const options = liveIntraday
@@ -149,6 +152,14 @@ export function CryptoCandleIntervalControl({
       options={options}
       value={value}
       onChange={onChange}
+      onOptionIntent={
+        symbol
+          ? (next) => {
+              if (next === value) return;
+              prefetchChartJsonOnIntent(candlesApiPath(symbol, next), 30_000);
+            }
+          : undefined
+      }
       size="sm"
       fullWidth={fullWidth}
       aria-label="Candle interval"
@@ -231,13 +242,7 @@ export function CryptoCandleChart({
   const data = loading ? null : loaded.data;
   const live = data?.live ?? false;
 
-  // Warm the other intervals once candles are on screen so interval switches are near-instant.
-  useEffect(() => {
-    if (loading) return;
-    const intervals = live ? CRYPTO_CANDLE_INTERVALS : CRYPTO_DAILY_CANDLE_INTERVALS;
-    const paths = intervals.filter((iv) => iv !== interval).map((iv) => candlesApiPath(symbol, iv));
-    return prefetchChartJsonWhenIdle(paths, 30_000);
-  }, [loading, live, symbol, interval]);
+  // Phase 2.6.2: no idle multi-interval prefetch — intent warm via interval SegmentedControl.
 
   /** Server candles with the forming candle patched from the header live price. */
   const candles = useMemo(() => {

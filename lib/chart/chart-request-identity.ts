@@ -3,6 +3,11 @@
  * belongs to another instrument, timeframe, or session generation.
  *
  * Client-safe. Reuses Phase 2.1 {@link resolveInstrumentIdentity}.
+ *
+ * PriceChart live path (Phase 2.7.1): generation counters + AbortController +
+ * {@link applyChartPointsIfCurrent} + {@link chartPointsMatchSessionYmd} + full-path
+ * cache keys already enforce instrument/range/series/session safety. Prefer those
+ * call sites over construct-and-discard identity objects.
  */
 
 import {

@@ -14,7 +14,9 @@ import { equityLiveQuotesToPayload } from "@/lib/market/equity-live-quotes-share
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const extra = parseEquityLiveQuoteSymbolsParam(url.searchParams.get("symbols"));
-  const { quotes, asOfSec } = await getEquityLiveQuotesBatch(extra);
+  // hubs=0 — markets chrome inactive; free hub slots for fair-rotated extras (Phase 2.6.2).
+  const includeIndexHubs = url.searchParams.get("hubs") !== "0";
+  const { quotes, asOfSec } = await getEquityLiveQuotesBatch(extra, { includeIndexHubs });
   return NextResponse.json(equityLiveQuotesToPayload(quotes, asOfSec), {
     headers: { "Cache-Control": "public, max-age=0, s-maxage=15, stale-while-revalidate=30" },
   });

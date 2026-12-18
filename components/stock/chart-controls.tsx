@@ -28,6 +28,7 @@ const MOBILE_CHART_METRIC_TRIGGER_CLASS = cn(
 export function ChartControls({
   activeRange,
   onRangeChange,
+  onRangeIntent,
   chartSeries,
   onChartSeriesChange,
   compareSlot,
@@ -44,6 +45,8 @@ export function ChartControls({
 }: {
   activeRange: StockChartRange;
   onRangeChange: (range: StockChartRange) => void;
+  /** Hover/focus intent — warm a single range without idle multi-prefetch. */
+  onRangeIntent?: (range: StockChartRange) => void;
   /** Per-range display label overrides (e.g. crypto shows `24H` instead of `1D`). */
   rangeLabels?: Partial<Record<StockChartRange, string>>;
   /** When set, only these ranges appear (e.g. index EOD-only: no 1D/5D). */
@@ -119,6 +122,7 @@ export function ChartControls({
             options={mobileRangeOptions}
             value={activeRange === "YTD" ? "6M" : activeRange}
             onChange={onRangeChange}
+            onOptionIntent={onRangeIntent}
             size="sm"
             fullWidth
             aria-label="Chart time range"
@@ -208,6 +212,7 @@ export function ChartControls({
               options={rangeOptions}
               value={activeRange}
               onChange={onRangeChange}
+              onOptionIntent={onRangeIntent}
               size="sm"
               aria-label="Chart time range"
               className="min-w-min flex-nowrap"

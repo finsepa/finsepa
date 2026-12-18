@@ -1,9 +1,11 @@
 import type { PublicPortfolioListingMetrics } from "@/lib/portfolio/public-listing-metrics";
+import { invalidatePublicPortfolioListingsClientCache } from "@/lib/portfolio/client-request-coalesce";
 
 export const PUBLIC_LISTINGS_CHANGED_EVENT = "finsepa-public-portfolio-listings-changed";
 
 export function dispatchPublicListingsChanged(): void {
   if (typeof window === "undefined") return;
+  invalidatePublicPortfolioListingsClientCache();
   window.dispatchEvent(new CustomEvent(PUBLIC_LISTINGS_CHANGED_EVENT));
 }
 

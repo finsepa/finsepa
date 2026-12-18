@@ -111,7 +111,7 @@ export async function fetchLiveMarketPriceClient(symbol: string): Promise<number
 /** Single-flight identical symbol sets (Strict Mode / double hydrate). */
 const liveQuotesInflight = new Map<string, Promise<Record<string, number | null>>>();
 
-/** One POST for all holding symbols — EODHD realtime batch (1 credit/symbol), not N× intraday. */
+/** One POST for all holding symbols — portfolio live-quotes route (tip overlay + official close policy). */
 export async function fetchPortfolioLivePricesClient(
   symbols: string[],
 ): Promise<Record<string, number | null>> {

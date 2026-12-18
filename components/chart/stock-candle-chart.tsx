@@ -19,7 +19,6 @@ import { CHART_PLOT_DOTS_PATTERN_CLASS } from "@/components/chart/overview-botto
 import { CandleChartSkeleton } from "@/components/ui/chart-skeleton";
 import {
   fetchChartJsonCached,
-  prefetchChartJsonWhenIdle,
   primeChartJsonCache,
 } from "@/lib/chart/client-chart-json-cache";
 import { CHART_PLOT_BACKGROUND_CLASS } from "@/lib/chart/fundamentals-chart-surface";
@@ -34,9 +33,6 @@ import { resolveFsColor, resolveFsColorWithAlpha } from "@/lib/theme/resolve-fs-
 import { cn } from "@/lib/utils";
 
 type Candle = StockCandlesResponse["candles"][number];
-
-/** Match crypto candle refresh: faster while live so forming candles keep up with the header. */
-const STOCK_CANDLE_PREFETCH_RANGES: readonly StockChartRange[] = ["1D", "5D", "1M", "6M", "YTD", "1Y", "5Y", "ALL"];
 
 function stockCandlesApiPath(ticker: string, range: StockChartRange): string {
   // `v=3` after feel-test alias tickers (`TSLA_YAHOO`) were wrongly 400'd by the candles route.
@@ -230,14 +226,7 @@ export function StockCandleChart({
   const interval = data?.interval ?? "1d";
   const live = data?.live ?? false;
 
-  // Warm the other ranges once candles are on screen so range switches are near-instant.
-  useEffect(() => {
-    if (loading) return;
-    const paths = STOCK_CANDLE_PREFETCH_RANGES.filter((r) => r !== range).map((r) =>
-      stockCandlesApiPath(ticker, r),
-    );
-    return prefetchChartJsonWhenIdle(paths, 60_000);
-  }, [loading, ticker, range]);
+  // Phase 2.6.2: no idle multi-range candle prefetch — load on range change / intent.
 
   /** Server candles with the forming candle patched from the header live price (crypto-style). */
   const candles = useMemo(() => {

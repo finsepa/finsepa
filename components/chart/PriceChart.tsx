@@ -60,11 +60,10 @@ import { ChartSkeleton } from "@/components/ui/chart-skeleton";
 import { pinCryptoRangeTipToLive } from "@/lib/chart/crypto-range-live-tip";
 import {
   applyChartPointsIfCurrent,
-  buildChartRequestIdentity,
   chartPointsMatchSessionYmd,
   shouldAcceptLiveSpotForChartTail,
 } from "@/lib/chart/chart-request-identity";
-import { fetchChartJsonCached, prefetchChartJsonWhenIdle } from "@/lib/chart/client-chart-json-cache";
+import { fetchChartJsonCached } from "@/lib/chart/client-chart-json-cache";
 import { computeChartHeaderMetrics } from "@/components/chart/chart-display-metrics";
 import {
   chartDataTimeExtent,
@@ -72,6 +71,7 @@ import {
   nearestPointByTime,
   pointAtChartX,
 } from "@/components/chart/chart-selection-utils";
+import { shouldApplyChartResize } from "@/lib/chart/chart-resize-recovery";
 import {
   chartSeriesPlotInsetPct,
   fitContentWithMobilePlotGutter,
@@ -267,9 +267,6 @@ function chartRangeCacheStaleMs(range: StockChartRange): number {
   if (range === "5D") return 5 * 60_000;
   return 15 * 60_000;
 }
-
-/** Ranges warmed in the background once a chart is up (1D refreshes live, so it is never prefetched). */
-const PREFETCH_CHART_RANGES: readonly StockChartRange[] = ["5D", "1M", "6M", "YTD", "1Y", "5Y", "ALL"];
 
 function chartApiPath(kind: "stock" | "crypto", symbol: string, range: StockChartRange, series: string): string {
   const base = kind === "stock" ? "stocks" : "crypto";
@@ -1867,6 +1864,8 @@ export function PriceChart({
   const useCustomBottomAxis = true;
   const axisRowPx = overviewChartAxisRowPx(containerWidth);
   const plotHeight = useCustomBottomAxis ? Math.max(120, chartHeight - axisRowPx) : chartHeight;
+  const plotHeightRef = useRef(plotHeight);
+  plotHeightRef.current = plotHeight;
   const useMobileOverviewCrosshair =
     !screenshotPreviewMode && useCustomBottomAxis && shouldHideMobileYAxisLabels(containerWidth);
 
@@ -1969,8 +1968,10 @@ export function PriceChart({
       },
     });
     const wrapEl = wrapRef.current;
-    if (wrapEl) {
-      chart.resize(Math.max(2, wrapEl.clientWidth), plotHeight);
+    // Skip zero-size frames during responsive layout thrash; recover on the next positive size.
+    const w = wrapEl?.clientWidth ?? 0;
+    if (wrapEl && shouldApplyChartResize(w, plotHeight)) {
+      chart.resize(Math.max(2, w), plotHeight);
     }
     if (series) {
       if (holdingsStyle) {
@@ -3106,8 +3107,12 @@ export function PriceChart({
     const ro = new ResizeObserver(() => {
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
-        const w = Math.max(2, el.clientWidth);
-        chart.resize(w, plotHeight);
+        // Zero-width/height frames (breakpoint / orientation thrash) must not paint a blank pane.
+        const rawW = el.clientWidth;
+        const h = plotHeightRef.current;
+        if (!shouldApplyChartResize(rawW, h)) return;
+        const w = Math.max(2, rawW);
+        chart.resize(w, h);
         const plotW = containerRef.current?.clientWidth ?? w;
         if (pointsRef.current.some((p) => isFiniteNumber(p.time) && isFiniteNumber(p.value))) {
           fitChartTimeScale(chart, plotW, pointsRef.current.length);
@@ -3145,7 +3150,10 @@ export function PriceChart({
       }, 100);
     });
     ro.observe(el);
-    chart.resize(Math.max(2, el.clientWidth), plotHeight);
+    const initialW = el.clientWidth;
+    if (initialW > 0) {
+      chart.resize(Math.max(2, initialW), plotHeightRef.current);
+    }
 
     return () => {
       mobileScrubApplyRef.current = null;
@@ -3189,8 +3197,11 @@ export function PriceChart({
       holdingsFillUnderlayRef.current = null;
       liveSessionSpanSeriesRef.current = null;
     };
+    // Intentionally omit plotHeight: remounting on axis-row mobile/desktop height changes
+    // left a blank pane because the series layout effect does not re-run when only height
+    // changes. Height is applied via chart.resize in the containerWidth/plotHeight effect
+    // and ResizeObserver below — preserving series data across responsive breakpoints.
   }, [
-    plotHeight,
     holdingsStyle,
     useCustomBottomAxis,
     clearOverviewHover,
@@ -3298,14 +3309,10 @@ export function PriceChart({
         !holdingsStyle &&
         usesStock1DLiveFormingSessionChart(symbol, now);
       const todayYmd = usSessionYmdFromUnixSeconds(Math.floor(now.getTime() / 1000));
-      // Identity used for session validation (Phase 2.1 canonical id).
-      void buildChartRequestIdentity({
-        kind,
-        symbol,
-        range,
-        series,
-        sessionYmd: formingSession ? todayYmd : null,
-      });
+      // Race protection: chartRequestGenRef + AbortController + applyChartPointsIfCurrent
+      // + chartPointsMatchSessionYmd (forming 1D). Full-path cache keys isolate range/series.
+      // buildChartRequestIdentity remains available for tests / future wiring — do not
+      // construct-and-discard here (Phase 2.7.1).
 
       if (
         series === "price" &&
@@ -3531,15 +3538,7 @@ export function PriceChart({
     };
   }, [kind, symbol, range, series, initialChart, chartDataCadence, holdingsStyle]);
 
-  // After the visible range is up, warm the other ranges so switching is near-instant.
-  useEffect(() => {
-    if (!ready || loading || holdingsStyle || screenshotPreviewMode) return;
-    if (chartDataCadence === "daily") return;
-    const paths = PREFETCH_CHART_RANGES.filter((r) => r !== range).map((r) =>
-      chartApiPath(kind, symbol, r, series),
-    );
-    return prefetchChartJsonWhenIdle(paths, 60_000);
-  }, [ready, loading, holdingsStyle, screenshotPreviewMode, chartDataCadence, kind, symbol, series, range]);
+  // Phase 2.6.2: no idle multi-range prefetch — ranges load on request / intent (ChartControls).
 
   // Refresh 1D during live regular session — ~60s (Supabase WS minute bars). Price only.
   useEffect(() => {

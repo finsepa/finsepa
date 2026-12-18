@@ -423,7 +423,7 @@ Negative cache, circuit open, last-good, kill switches (`tiingo-metrics`, `provi
 
 1. Dedupe portfolio + tip provider calls.
 2. Prefetch budgets; disable prefetch when tip/chart already stressed.
-3. Remove temp AAPL/NVDA chart API debug once unused (`CHART_API_DEBUG_TICKERS` in chart route).
+3. Remove temp AAPL/NVDA chart API debug once unused (`CHART_API_DEBUG_TICKERS` in chart route). **DONE (Phase 2.7 hygiene)** — also removed `[closed-1d]` / `[closed-1d api]` logs.
 
 ### Explicit non-goals for Phase 2
 

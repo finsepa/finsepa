@@ -25,6 +25,7 @@ import {
 } from "@/components/portfolios/portfolios-directory-skeleton";
 import { PortfolioOwnerName } from "@/components/portfolios/portfolio-owner-name";
 import { PortfoliosDirectoryTable } from "@/components/portfolios/portfolios-directory-table";
+import { fetchPublicPortfolioListingsCoalesced } from "@/lib/portfolio/client-request-coalesce";
 import { PUBLIC_LISTINGS_CHANGED_EVENT } from "@/lib/portfolio/sync-public-listing-client";
 import { SegmentedControl } from "@/components/design-system";
 import { MOBILE_PANEL_CARD_CLASS } from "@/components/design-system/card-surface-styles";
@@ -254,7 +255,7 @@ export function PortfoliosDirectoryClient() {
     setError(null);
     setLoading(true);
     try {
-      const res = await fetch("/api/portfolios/listings", { credentials: "include" });
+      const res = await fetchPublicPortfolioListingsCoalesced();
       if (!res.ok) {
         if (res.status === 401) {
           setListings([]);

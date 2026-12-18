@@ -154,6 +154,9 @@ const PREFETCH_GAP_MS = 150;
 /**
  * Warm `paths` one at a time while the browser is idle and the tab is visible.
  * Returns a cancel function (stops paths not yet started).
+ *
+ * Prefer {@link prefetchChartJsonOnIntent} for timeframe controls — idle multi-range
+ * prefetch was removed in Phase 2.6.2 (unnecessary idle asset traffic).
  */
 export function prefetchChartJsonWhenIdle(paths: readonly string[], ttlMs: number): () => void {
   let cancelled = false;
@@ -194,4 +197,33 @@ export function prefetchChartJsonWhenIdle(paths: readonly string[], ttlMs: numbe
       window.cancelIdleCallback(idleId);
     }
   };
+}
+
+/** Debounce window so sweeping a pointer across many range tabs does not fan out. */
+const INTENT_PREFETCH_DEBOUNCE_MS = 180;
+let intentPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+let intentPrefetchPath: string | null = null;
+
+/**
+ * Intent-based single-range warm (hover / keyboard focus on a timeframe control).
+ * Debounced: rapid pointer moves across controls only prefetch the last hovered range.
+ */
+export function prefetchChartJsonOnIntent(path: string, ttlMs: number): void {
+  if (typeof document !== "undefined" && document.hidden) return;
+  intentPrefetchPath = path;
+  if (intentPrefetchTimer) clearTimeout(intentPrefetchTimer);
+  intentPrefetchTimer = setTimeout(() => {
+    intentPrefetchTimer = null;
+    const p = intentPrefetchPath;
+    intentPrefetchPath = null;
+    if (!p) return;
+    void fetchChartJsonCached(p, ttlMs).catch(() => null);
+  }, INTENT_PREFETCH_DEBOUNCE_MS);
+}
+
+/** Test helper — cancel pending intent prefetch. */
+export function clearChartIntentPrefetchForTests() {
+  if (intentPrefetchTimer) clearTimeout(intentPrefetchTimer);
+  intentPrefetchTimer = null;
+  intentPrefetchPath = null;
 }

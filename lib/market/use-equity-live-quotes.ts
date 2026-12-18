@@ -3,11 +3,18 @@
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type RefObject } from "react";
 
 import {
+  equityLiveQuoteMaxExtrasSlots,
+} from "@/lib/market/equity-live-quotes-batch";
+import {
   equityLiveQuotesFromPayload,
   findEquityLiveQuote,
   type EquityLiveQuote,
   type EquityLiveQuotesPayload,
 } from "@/lib/market/equity-live-quotes-shared";
+import {
+  selectFairBatchExtras,
+  type EquityLiveQuoteRotationTier,
+} from "@/lib/market/equity-live-quotes-rotation";
 import {
   acceptLiveQuote,
   acceptedFromEquityLiveQuote,
@@ -50,6 +57,12 @@ let timer: number | null = null;
 let subscriberCount = 0;
 const subscriberState = new Map<string, SubscriberState>();
 let mergedSymbolsQuery = "";
+/** When false, server skips permanently reserved index hubs (no markets chrome active). */
+let includeIndexHubs = true;
+/** Last successful tip inclusion per symbol — drives fair extras rotation. */
+const lastIncludedAtMs = new Map<string, number>();
+/** Increments each poll so equal-age symbols rotate fairly. */
+let rotationEpoch = 0;
 const listeners = new Set<() => void>();
 
 function channelKey(canonicalId: string, channel: LiveQuoteChannel): string {
@@ -110,25 +123,47 @@ export function clearEquityLiveQuotesStoreForTests() {
   snapshot = null;
   acceptedByChannel.clear();
   lastFetchedAtMs = 0;
+  lastIncludedAtMs.clear();
+  rotationEpoch = 0;
+  includeIndexHubs = true;
+  mergedSymbolsQuery = "";
   emit();
 }
 
+function anyHubConsumerActive(): boolean {
+  for (const sub of subscriberState.values()) {
+    if (sub.active && sub.priority === 3) return true;
+  }
+  return false;
+}
+
 function rebuildMergedSymbolsQuery(): string {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const ordered = [...subscriberState.values()]
-    .filter((sub) => sub.active && sub.symbolsKey)
-    .sort((a, b) => a.priority - b.priority || a.symbolsKey.length - b.symbolsKey.length);
-  for (const sub of ordered) {
+  const byPriority = new Map<number, string[]>();
+  for (const sub of subscriberState.values()) {
+    if (!sub.active || !sub.symbolsKey) continue;
+    const bucket = byPriority.get(sub.priority) ?? [];
     for (const part of sub.symbolsKey.split(",")) {
       const s = part.trim().toUpperCase();
-      if (!s || seen.has(s)) continue;
-      seen.add(s);
-      out.push(s);
+      if (!s) continue;
+      bucket.push(s);
     }
+    byPriority.set(sub.priority, bucket);
   }
-  // Cap URL size; server still re-prioritizes hubs → extras → allowlist → 80.
-  return out.slice(0, 200).join(",");
+
+  const tiers: EquityLiveQuoteRotationTier[] = [...byPriority.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([priority, symbols]) => ({ priority, symbols }));
+
+  includeIndexHubs = anyHubConsumerActive();
+  const maxExtras = equityLiveQuoteMaxExtrasSlots(includeIndexHubs);
+  const selected = selectFairBatchExtras({
+    tiers,
+    lastIncludedAtMs,
+    nowMs: Date.now(),
+    maxExtras,
+    rotationEpoch,
+  });
+  return selected.join(",");
 }
 
 function anyActiveSubscriber(): boolean {
@@ -139,8 +174,11 @@ function anyActiveSubscriber(): boolean {
 }
 
 function buildUrl(symbolsQuery: string): string {
-  if (!symbolsQuery) return "/api/equities/live-quotes";
-  return `/api/equities/live-quotes?symbols=${encodeURIComponent(symbolsQuery)}`;
+  const params = new URLSearchParams();
+  if (symbolsQuery) params.set("symbols", symbolsQuery);
+  if (!includeIndexHubs) params.set("hubs", "0");
+  const q = params.toString();
+  return q ? `/api/equities/live-quotes?${q}` : "/api/equities/live-quotes";
 }
 
 function mergeBatchIntoStore(batch: Record<string, EquityLiveQuote>) {
@@ -182,6 +220,8 @@ function mergeBatchIntoStore(batch: Record<string, EquityLiveQuote>) {
       stale: decision.quote.stale,
       quotedAtSec: decision.quote.quotedAtSec,
     };
+    // Track inclusion for fair rotation — use wall clock, not quotedAtSec (data age ≠ attempt).
+    lastIncludedAtMs.set(decision.quote.symbol, Date.now());
     changed = true;
   }
   if (changed || !snapshot) {
@@ -198,6 +238,9 @@ function fetchNow(): Promise<void> {
   }
   if (!anyActiveSubscriber()) return Promise.resolve();
 
+  // Rebuild each poll so rotation advances even when subscriber sets are stable.
+  mergedSymbolsQuery = rebuildMergedSymbolsQuery();
+  rotationEpoch += 1;
   const url = buildUrl(mergedSymbolsQuery);
   inflight = fetch(url)
     .then(async (res) => {

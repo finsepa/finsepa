@@ -44,6 +44,7 @@ import { StockBreadcrumbs } from "./stock-breadcrumbs";
 import { StockHeader } from "./stock-header";
 import { ChartTypeToggle, type ChartType } from "@/components/chart/chart-type-toggle";
 import { StockCandleChart } from "@/components/chart/stock-candle-chart";
+import { prefetchChartJsonOnIntent } from "@/lib/chart/client-chart-json-cache";
 import { ChartControls } from "./chart-controls";
 import { MiniTable } from "./mini-table";
 import { StockComparePicker } from "./stock-compare-picker";
@@ -1585,6 +1586,14 @@ export function StockPageContent({
           <ChartControls
             activeRange={range}
             onRangeChange={setRange}
+            onRangeIntent={(next) => {
+              if (next === range) return;
+              const path =
+                chartType === "candles"
+                  ? `/api/stocks/${encodeURIComponent(ticker)}/candles?range=${encodeURIComponent(next)}&v=3`
+                  : `/api/stocks/${encodeURIComponent(ticker)}/chart?range=${encodeURIComponent(next)}&series=${encodeURIComponent(chartSeries)}`;
+              prefetchChartJsonOnIntent(path, next === "1D" || next === "5D" ? 30_000 : 60_000);
+            }}
             chartSeries={chartSeries}
             onChartSeriesChange={setChartSeries}
             seriesSelectDisabled={comparePicks.length > 0}

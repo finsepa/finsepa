@@ -894,53 +894,15 @@ export function isStock1DLiveSessionMinuteChart(
 }
 
 /** AAPL/NVDA closed-market 1D diagnostics — session/source/interval/coverage. */
-const CLOSED_1D_DEBUG_TICKERS = new Set(["AAPL", "NVDA"]);
-
-function logClosed1DChartDebug(args: {
-  ticker: string;
-  now: Date;
-  sessionYmd: string;
-  source: "ws-regular-frozen" | "eodhd-prior-session";
-  interval: "1m" | "5m" | "1h" | null;
-  points: readonly StockChartPoint[];
-}): void {
-  const sym = args.ticker.trim().toUpperCase();
-  if (process.env.NODE_ENV !== "development" || !CLOSED_1D_DEBUG_TICKERS.has(sym)) return;
-  const first = args.points[0]?.time ?? null;
-  const last = args.points.at(-1)?.time ?? null;
-  const iso = (t: number | null) =>
-    t == null ? null : new Date(t * 1000).toISOString();
-  console.info("[closed-1d]", sym, {
-    session: getUsEquityMarketSession(args.now),
-    sessionYmd: args.sessionYmd,
-    source: args.source,
-    interval: args.interval,
-    firstPointTime: iso(first),
-    lastPointTime: iso(last),
-    pointCount: args.points.length,
-  });
-}
-
 /** Last completed US session — prefer EODHD 1m; upsample 5m/1h onto the 1m grid. */
 async function loadLatestTradingDay1DChartPoints(
   ticker: string,
   now: Date,
-  debug = false,
 ): Promise<StockChartPoint[]> {
   let sessionYmd = lastCompletedUsRegularSessionYmd(now, STOCK_DISPLAY_TZ);
   for (let attempt = 0; attempt < 8; attempt++) {
-    const { points, interval } = await load1DIntradayForSessionYmdWithMeta(ticker, sessionYmd);
+    const { points } = await load1DIntradayForSessionYmdWithMeta(ticker, sessionYmd);
     if (points.length >= 2) {
-      if (debug) {
-        logClosed1DChartDebug({
-          ticker,
-          now,
-          sessionYmd,
-          source: "eodhd-prior-session",
-          interval,
-          points,
-        });
-      }
       return points;
     }
     sessionYmd = previousUsTradingSessionYmd(sessionYmd, STOCK_DISPLAY_TZ);
@@ -1011,7 +973,7 @@ async function load1DChartPoints(ticker: string, now: Date, nowSec: number): Pro
   // Outside RTH: last completed regular session only (no pre/AH on the chart).
   // Header still shows live pre/AH via the extended-hours quote.
   if (session !== "regular") {
-    return loadLatestTradingDay1DChartPoints(dataTicker, now, true);
+    return loadLatestTradingDay1DChartPoints(dataTicker, now);
   }
 
   return loadStock1DLiveWsMinuteChartPoints(dataTicker, now);
@@ -1533,26 +1495,31 @@ export async function getStockChartPointsForApi(
     const completedSessionYmd = lastCompletedUsRegularSessionYmd(now);
     // Market cap / return never use the live WS pipeline — same prior-session path as MSFT.
     if (series !== "price") {
-      logApi1DBranchDebug(dataTicker, now, "prior-session-cache");
       return getStockChartPoints1DPriorSession(dataTicker, series, completedSessionYmd);
     }
     // Feel-test multi-session 1D (Yahoo / Massive / WebSocket+REST): Robinhood-style 12a–8p.
     if (usesStock1DMultiSessionChart(ticker) && series === "price") {
-      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
       return loadStockChartPointsUncached(ticker, "1D", series);
     }
     // Live-minute allowlist outside RTH — uncached pre/AH (do not hit prior-session CDN cache).
+    // Completed RTH line must still snap marker → official close (header primary parity).
     if (
       series === "price" &&
       isStock1DLiveMinuteChartTicker(ticker) &&
       getUsEquityMarketSession(now) !== "regular"
     ) {
-      logApi1DBranchDebug(dataTicker, now, "ws-postmarket-uncached");
-      return loadStockChartPointsUncached(ticker, "1D", series);
+      return snapStock1DToOfficialClose(
+        dataTicker,
+        await loadStockChartPointsUncached(ticker, "1D", series),
+        now,
+      );
     }
     if (usesStock1DLiveWsPostMarketChart(ticker, now)) {
-      logApi1DBranchDebug(dataTicker, now, "ws-postmarket-uncached");
-      return loadStockChartPointsUncached(ticker, "1D", series);
+      return snapStock1DToOfficialClose(
+        dataTicker,
+        await loadStockChartPointsUncached(ticker, "1D", series),
+        now,
+      );
     }
     // Regular session: always compute fresh price 1D (Tiingo / today's EODHD / WS).
     // Non-allowlist used to hit the immutable prior-session cache here, so RACE/SPOT kept
@@ -1564,35 +1531,22 @@ export async function getStockChartPointsForApi(
       if (isUsIntradayIndexSymbol(dataTicker)) {
         return getStockChartPoints(dataTicker, "1D", series);
       }
-      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
       return loadStockChartPointsUncached(ticker, "1D", series);
     }
     // Tip=tiingo outside RTH: still avoid prior-session freeze for mapped equities.
+    // Phase 2.7.1: pin last point to official close — Tiingo 1m often misses the auction.
     if (series === "price" && shouldUseTiingoIntradayCharts(ticker)) {
-      logApi1DBranchDebug(dataTicker, now, "ws-regular-uncached");
-      return loadStockChartPointsUncached(ticker, "1D", series);
+      return snapStock1DToOfficialClose(
+        dataTicker,
+        await loadStockChartPointsUncached(ticker, "1D", series),
+        now,
+      );
     }
     // Closed / pre-market: non-allowlist share the immutable prior-session cache.
-    logApi1DBranchDebug(dataTicker, now, "prior-session-cache");
     const priorSession = await getStockChartPoints1DPriorSession(dataTicker, series, completedSessionYmd);
     return snapStock1DToOfficialClose(dataTicker, priorSession, now);
   }
   return getStockChartPoints(dataTicker, range, series);
-}
-
-/** AAPL/NVDA API-entry diagnostics — session, allowlist flag, selected cache branch. */
-function logApi1DBranchDebug(
-  ticker: string,
-  now: Date,
-  branch: "ws-regular-uncached" | "ws-postmarket-uncached" | "prior-session-cache",
-): void {
-  const sym = ticker.trim().toUpperCase();
-  if (!CLOSED_1D_DEBUG_TICKERS.has(sym)) return;
-  console.info("[closed-1d api]", sym, {
-    session: getUsEquityMarketSession(now),
-    isLiveMinuteTicker: isStock1DLiveMinuteChartTicker(ticker),
-    branch,
-  });
 }
 
 /** Superinvestor holding panel only — same series as {@link getStockChartPoints}, refreshed ~once per day. */
