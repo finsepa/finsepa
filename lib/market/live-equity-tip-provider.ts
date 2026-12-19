@@ -52,6 +52,8 @@ export type LiveEquityTip = {
   /** Prefer not to trust for % — callers should overlay EODHD / official close. */
   previousClose: number | null;
   quotedAtSec: number;
+  /** True when the upstream row had no usable event time and `quotedAtSec` is fetch time. */
+  quotedAtInferred?: true;
   source: "yahoo" | "massive" | "tiingo";
   /** Last-good / circuit fallback — not a fresh upstream print. */
   stale: boolean;
@@ -194,6 +196,7 @@ export async function getLiveEquityTip(
           price: tiingo.price,
           previousClose: tiingo.previousClose,
           quotedAtSec: tiingo.quotedAtSec,
+          ...(tiingo.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
           source: "tiingo" as const,
           stale: tiingo.stale,
         };
@@ -206,6 +209,7 @@ export async function getLiveEquityTip(
             price: massive.price,
             previousClose: massive.previousClose,
             quotedAtSec: massive.quotedAtSec,
+            ...(massive.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
             source: "massive" as const,
             stale: false,
           };
@@ -221,6 +225,7 @@ export async function getLiveEquityTip(
         price: yahoo.price,
         previousClose: yahoo.previousClose,
         quotedAtSec: yahoo.quotedAtSec,
+        ...(yahoo.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
         source: "yahoo" as const,
         stale: yahoo.stale,
       };

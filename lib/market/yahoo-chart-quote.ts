@@ -13,6 +13,8 @@ export type YahooChartLastQuote = {
   price: number;
   previousClose: number | null;
   quotedAtSec: number;
+  /** True when the chart had no event time and `quotedAtSec` is fetch time. */
+  quotedAtInferred?: true;
   /** True when served from last-good after upstream failure / circuit. */
   stale: boolean;
 };
@@ -157,6 +159,7 @@ export async function fetchYahooChartLastQuote(
     price,
     previousClose: positive(meta.chartPreviousClose) ?? positive(meta.previousClose),
     quotedAtSec,
+    ...(fromMeta == null && fromBar == null ? { quotedAtInferred: true as const } : {}),
     stale,
   };
 }

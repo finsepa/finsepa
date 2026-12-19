@@ -82,6 +82,7 @@ function mirrorRegularLiveIntoSnapshot(quote: AcceptedLiveQuote) {
     source: quote.source,
     stale: quote.stale,
     quotedAtSec: quote.quotedAtSec,
+    ...(quote.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
   };
   snapshot = next;
 }
@@ -198,6 +199,7 @@ function mergeBatchIntoStore(batch: Record<string, EquityLiveQuote>) {
       source: q.source,
       stale: q.stale,
       quotedAtSec: q.quotedAtSec,
+      quotedAtInferred: q.quotedAtInferred === true,
       currency: accepted.currency,
     });
     if (!decision.ok) {
@@ -209,6 +211,7 @@ function mergeBatchIntoStore(batch: Record<string, EquityLiveQuote>) {
         source: keep.source,
         stale: keep.stale,
         quotedAtSec: keep.quotedAtSec,
+        ...(keep.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
       };
       continue;
     }
@@ -219,6 +222,7 @@ function mergeBatchIntoStore(batch: Record<string, EquityLiveQuote>) {
       source: decision.quote.source,
       stale: decision.quote.stale,
       quotedAtSec: decision.quote.quotedAtSec,
+      ...(decision.quote.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
     };
     // Track inclusion for fair rotation — use wall clock, not quotedAtSec (data age ≠ attempt).
     lastIncludedAtMs.set(decision.quote.symbol, Date.now());

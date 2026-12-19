@@ -1,5 +1,6 @@
 import type { PortfolioHolding, PortfolioTransaction } from "@/components/portfolio/portfolio-types";
-import { fetchPortfolioLivePricesClient } from "@/lib/portfolio/client-symbol-quotes";
+import { fetchPortfolioLiveMarksClient, fetchPortfolioLivePricesClient } from "@/lib/portfolio/client-symbol-quotes";
+import type { PortfolioMark } from "@/lib/portfolio/portfolio-live-marks";
 import { applyLivePricesToHoldings } from "@/lib/portfolio/apply-live-prices-to-holdings";
 import { replayDisplayLedgerPerPortfolio } from "@/lib/portfolio/ledger/portfolio-ledger-multi";
 
@@ -63,6 +64,8 @@ export async function refreshHoldingsByPortfolioIdMarketPrices(
   holdingsByPortfolioId: Record<string, PortfolioHolding[]>;
   /** Symbols that actually returned a live USD mark (excludes fill / provisional prices). */
   livePrices: Record<string, number>;
+  /** Session-tagged marks for {@link livePrices}. */
+  marks: Record<string, PortfolioMark>;
 }> {
   const uniqueSymbols = new Set<string>();
   for (const holds of Object.values(holdingsByPortfolioId)) {
@@ -72,7 +75,9 @@ export async function refreshHoldingsByPortfolioIdMarketPrices(
     }
   }
   const symbols = Array.from(uniqueSymbols);
-  const prices = symbols.length ? await fetchPortfolioLivePricesClient(symbols) : {};
+  const { prices, marks } = symbols.length
+    ? await fetchPortfolioLiveMarksClient(symbols)
+    : { prices: {} as Record<string, number | null>, marks: {} };
 
   const livePrices: Record<string, number> = {};
   for (const [sym, p] of Object.entries(prices)) {
@@ -85,5 +90,5 @@ export async function refreshHoldingsByPortfolioIdMarketPrices(
   for (const [pid, holds] of Object.entries(holdingsByPortfolioId)) {
     out[pid] = applyLivePricesToHoldings(holds, prices);
   }
-  return { holdingsByPortfolioId: out, livePrices };
+  return { holdingsByPortfolioId: out, livePrices, marks };
 }

@@ -98,6 +98,8 @@ export type TiingoSnapshotQuote = {
   price: number;
   previousClose: number | null;
   quotedAtSec: number;
+  /** True when the upstream row had no usable event time and `quotedAtSec` is fetch time. */
+  quotedAtInferred?: true;
   stale: boolean;
 };
 
@@ -292,6 +294,7 @@ function rowToQuote(
   if (!tiingoSymbol || price == null) return null;
   const nowSec = Math.floor(Date.now() / 1000);
   const quotedAtSec = quotedAtSecFromIso(row.timestamp, nowSec);
+  const quotedAtInferred = quotedAtSecFromIso(row.timestamp, -1) === -1;
   if (!stale) {
     tiingoMetricsRecordFreshness(Math.max(0, nowSec - quotedAtSec));
   }
@@ -301,6 +304,7 @@ function rowToQuote(
     price,
     previousClose: positive(row.prevClose),
     quotedAtSec,
+    ...(quotedAtInferred ? { quotedAtInferred: true as const } : {}),
     stale,
   };
 }

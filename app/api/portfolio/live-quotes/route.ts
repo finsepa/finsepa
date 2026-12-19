@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { CACHE_CONTROL_PRIVATE_NO_STORE } from "@/lib/data/cache-policy";
-import { fetchPortfolioLivePricesUsdCached } from "@/lib/portfolio/portfolio-live-quotes-server";
+import { portfolioMarkToWire, type PortfolioMarkWire } from "@/lib/portfolio/portfolio-live-marks";
+import { fetchPortfolioLiveMarksUsd } from "@/lib/portfolio/portfolio-live-quotes-server";
 import { requireAuthUserFromRequest, AuthRequiredError } from "@/lib/watchlist/api-auth";
 
 type Body = { symbols?: unknown };
@@ -20,10 +21,16 @@ export async function POST(request: Request) {
     const raw = Array.isArray(body.symbols) ? body.symbols.filter((s): s is string => typeof s === "string") : [];
     const symbols = [...new Set(raw.map((s) => s.trim().toUpperCase()).filter(Boolean))];
 
-    const prices = await fetchPortfolioLivePricesUsdCached(symbols);
+    const marks = await fetchPortfolioLiveMarksUsd(symbols);
+    const prices: Record<string, number | null> = {};
+    const markWire: Record<string, PortfolioMarkWire> = {};
+    for (const [sym, m] of Object.entries(marks)) {
+      prices[sym] = m?.price ?? null;
+      if (m) markWire[sym] = portfolioMarkToWire(m);
+    }
 
     return NextResponse.json(
-      { prices },
+      { prices, marks: markWire },
       { headers: { "Cache-Control": CACHE_CONTROL_PRIVATE_NO_STORE } },
     );
   } catch (e) {

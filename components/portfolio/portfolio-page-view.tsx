@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  usePortfolioChartLiveTail,
+  type PortfolioChartLiveTailInput,
+} from "@/components/portfolio/use-portfolio-chart-live-tail";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState, type ComponentType } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -72,6 +76,7 @@ const PortfolioOverviewChart = dynamic(
         transactions: PortfolioTransaction[];
         benchmarkInvestedUsd?: number | null;
         card?: boolean;
+        liveTail?: PortfolioChartLiveTailInput | null;
       }>,
     })),
   {
@@ -321,6 +326,7 @@ export function PortfolioPageView({
     transactions.length === 0;
   const showOverviewHoldingsBlock = hasPortfolioLedger;
   const benchmarkInvestedUsd = totalCostBasisInvested(holdings);
+  const chartLiveTail = usePortfolioChartLiveTail(holdings, transactions);
   const allocationRows = useMemo(
     () => buildPortfolioAllocationRows(holdings, transactions),
     [holdings, transactions],
@@ -552,6 +558,7 @@ export function PortfolioPageView({
                     key={selectedPortfolioId ?? "none"}
                     transactions={transactions}
                     benchmarkInvestedUsd={benchmarkInvestedUsd}
+                    liveTail={chartLiveTail}
                   />
                   <div className="pt-0">
                     <div className="mb-5 flex items-center justify-between gap-3">

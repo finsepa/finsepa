@@ -29,6 +29,10 @@ import { RemoveAssetModal } from "@/components/portfolio/remove-asset-modal";
 import { PortfolioAssetPositionModal } from "@/components/portfolio/portfolio-asset-position-modal";
 import { usePortfolioWorkspace } from "@/components/portfolio/portfolio-workspace-context";
 import {
+  formatPortfolioSessionLabel,
+  usePortfolioPendingMarks,
+} from "@/components/portfolio/portfolio-pending-marks";
+import {
   portfolioHoldingAssetHref,
   type PortfolioHoldingAssetLinkTab,
 } from "@/lib/crypto/crypto-picker-universe";
@@ -330,7 +334,10 @@ function PortfolioHoldingsTableInner({
     closeEditTransaction,
     selectedPortfolioReadOnly,
     openNewTransactionWithPreset,
+    holdingMarks,
   } = usePortfolioWorkspace();
+  const pendingMarks = usePortfolioPendingMarks(holdings);
+  const pendingMarkSymbols = useMemo(() => new Set(pendingMarks.symbols), [pendingMarks]);
 
   const [removeTarget, setRemoveTarget] = useState<PortfolioHolding | null>(null);
   const [openActionsHoldingId, setOpenActionsHoldingId] = useState<string | null>(null);
@@ -669,6 +676,14 @@ function PortfolioHoldingsTableInner({
                           resetKey={h.symbol}
                           animate
                         />
+                        {pendingMarkSymbols.has(h.symbol.trim().toUpperCase()) ? (
+                          <div className="text-[11px] font-normal leading-4 text-fg-muted">
+                            {(() => {
+                              const d = holdingMarks[h.symbol.trim().toUpperCase()]?.sessionYmd;
+                              return d ? `${formatPortfolioSessionLabel(d)} close` : "Last known";
+                            })()}
+                          </div>
+                        ) : null}
                       </div>
                       <div
                         className={cn(

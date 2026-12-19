@@ -3,6 +3,13 @@
  * Avoids blank/$0 totals when we skip live-quotes on Screener/hubs.
  */
 
+import {
+  portfolioMarksFromWire,
+  portfolioMarkToWire,
+  type PortfolioMark,
+  type PortfolioMarkWire,
+} from "@/lib/portfolio/portfolio-live-marks";
+
 export const PORTFOLIO_QUOTE_SESSION_TTL_MS = 180_000; // 3 min
 
 export type PortfolioQuoteSessionPayload = {
@@ -10,6 +17,8 @@ export type PortfolioQuoteSessionPayload = {
   at: number;
   /** Uppercase symbol → last live USD mark. */
   prices: Record<string, number>;
+  /** Session-tagged marks for `prices` (absent on payloads written before marks existed). */
+  marks?: Record<string, PortfolioMark>;
 };
 
 /**
@@ -56,7 +65,11 @@ export function readPortfolioQuoteSession(key: string): PortfolioQuoteSessionPay
         }
       }
     }
-    return { ledger: parsed.ledger, at: parsed.at, prices };
+    const marks = portfolioMarksFromWire((parsed as { marks?: unknown }).marks);
+    for (const sym of Object.keys(marks)) {
+      if (prices[sym] !== marks[sym]!.price) delete marks[sym];
+    }
+    return { ledger: parsed.ledger, at: parsed.at, prices, marks };
   } catch {
     return null;
   }
@@ -68,7 +81,11 @@ export function writePortfolioQuoteSession(
 ): void {
   if (typeof sessionStorage === "undefined") return;
   try {
-    sessionStorage.setItem(key, JSON.stringify(payload));
+    const marks: Record<string, PortfolioMarkWire> = {};
+    for (const [sym, m] of Object.entries(payload.marks ?? {})) {
+      if (payload.prices[sym] === m.price && m.kind !== "reference") marks[sym] = portfolioMarkToWire(m);
+    }
+    sessionStorage.setItem(key, JSON.stringify({ ...payload, marks }));
   } catch {
     // ignore quota / private mode
   }

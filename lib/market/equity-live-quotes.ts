@@ -60,6 +60,7 @@ export async function getEquityLiveQuotesBatch(
             source: tip.source,
             stale: tip.stale,
             quotedAtSec: tip.quotedAtSec,
+            ...(tip.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
           };
         }),
       );
@@ -91,6 +92,7 @@ export async function getEquityLiveQuotesBatch(
           source: "tiingo",
           stale: q.stale,
           quotedAtSec: q.quotedAtSec,
+          ...(q.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
         };
       }
     };

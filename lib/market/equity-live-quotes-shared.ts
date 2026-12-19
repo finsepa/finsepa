@@ -9,13 +9,23 @@ export type EquityLiveQuote = {
   /** Last-good / circuit fallback — not a fresh upstream print. */
   stale: boolean;
   quotedAtSec: number | null;
+  /** True when the upstream row had no usable event time and `quotedAtSec` is fetch time. */
+  quotedAtInferred?: true;
 };
 
 export type EquityLiveQuotesPayload = {
   asOfSec: number;
   quotes: Record<
     string,
-    { p: number; o: number | null; s: EquityLiveQuoteSource; stale?: boolean; t?: number | null }
+    {
+      p: number;
+      o: number | null;
+      s: EquityLiveQuoteSource;
+      stale?: boolean;
+      t?: number | null;
+      /** 1 when `t` is fetch time, not an upstream event time. */
+      ti?: 1;
+    }
   >;
 };
 
@@ -44,6 +54,7 @@ export function equityLiveQuotesToPayload(
       s: q.source,
       stale: q.stale || undefined,
       t: q.quotedAtSec,
+      ...(q.quotedAtInferred ? { ti: 1 as const } : {}),
     };
   }
   return { asOfSec, quotes: out };
@@ -61,6 +72,7 @@ export function equityLiveQuotesFromPayload(
       source: q.s,
       stale: q.stale === true,
       quotedAtSec: typeof q.t === "number" && Number.isFinite(q.t) ? q.t : null,
+      ...(q.ti === 1 ? { quotedAtInferred: true as const } : {}),
     };
   }
   return out;

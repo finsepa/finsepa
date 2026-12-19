@@ -6,6 +6,7 @@
 
 import { cryptoRouteBase } from "@/lib/crypto/crypto-symbol-base";
 import { isSupportedCryptoAssetSymbol } from "@/lib/crypto/crypto-logo-url";
+import { portfolioMarksFromWire, type PortfolioMark } from "@/lib/portfolio/portfolio-live-marks";
 
 function routeKey(symbol: string): string {
   return cryptoRouteBase(symbol.trim());
@@ -108,21 +109,46 @@ export async function fetchLiveMarketPriceClient(symbol: string): Promise<number
   return p ?? null;
 }
 
+type PortfolioMarksListener = (marks: Record<string, PortfolioMark>) => void;
+const marksListeners = new Set<PortfolioMarksListener>();
+
+/**
+ * Every successful live-quotes response (workspace refresh, add/edit/import modals) is published
+ * here so the workspace mark ledger sees it, whichever caller issued the request.
+ */
+export function subscribePortfolioLiveMarks(listener: PortfolioMarksListener): () => void {
+  marksListeners.add(listener);
+  return () => {
+    marksListeners.delete(listener);
+  };
+}
+
 /** Single-flight identical symbol sets (Strict Mode / double hydrate). */
-const liveQuotesInflight = new Map<string, Promise<Record<string, number | null>>>();
+const liveQuotesInflight = new Map<string, Promise<PortfolioLiveQuotesClientResult>>();
+
+export type PortfolioLiveQuotesClientResult = {
+  prices: Record<string, number | null>;
+  /** Session-tagged marks (absent for symbols with no price). */
+  marks: Record<string, PortfolioMark>;
+};
 
 /** One POST for all holding symbols — portfolio live-quotes route (tip overlay + official close policy). */
-export async function fetchPortfolioLivePricesClient(
+export async function fetchPortfolioLiveMarksClient(
   symbols: string[],
-): Promise<Record<string, number | null>> {
+): Promise<PortfolioLiveQuotesClientResult> {
   const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))].sort();
-  if (!unique.length) return {};
+  if (!unique.length) return { prices: {}, marks: {} };
 
   const flightKey = unique.join(",");
   const pending = liveQuotesInflight.get(flightKey);
   if (pending) return pending;
 
-  const promise = (async (): Promise<Record<string, number | null>> => {
+  const empty = (): PortfolioLiveQuotesClientResult => ({
+    prices: Object.fromEntries(unique.map((s) => [s, null])),
+    marks: {},
+  });
+
+  const promise = (async (): Promise<PortfolioLiveQuotesClientResult> => {
     try {
       const res = await fetch("/api/portfolio/live-quotes", {
         method: "POST",
@@ -131,17 +157,24 @@ export async function fetchPortfolioLivePricesClient(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ symbols: unique }),
       });
-      if (!res.ok) return Object.fromEntries(unique.map((s) => [s, null]));
-      const data = (await res.json()) as { prices?: Record<string, number | null> };
+      if (!res.ok) return empty();
+      const data = (await res.json()) as { prices?: Record<string, number | null>; marks?: unknown };
       const prices = data.prices ?? {};
       const out: Record<string, number | null> = {};
       for (const s of unique) {
         const p = prices[s];
         out[s] = typeof p === "number" && Number.isFinite(p) && p > 0 ? p : null;
       }
-      return out;
+      const marks = portfolioMarksFromWire(data.marks);
+      for (const sym of Object.keys(marks)) {
+        if (out[sym] !== marks[sym]!.price) delete marks[sym];
+      }
+      if (Object.keys(marks).length) {
+        for (const l of marksListeners) l(marks);
+      }
+      return { prices: out, marks };
     } catch {
-      return Object.fromEntries(unique.map((s) => [s, null]));
+      return empty();
     } finally {
       liveQuotesInflight.delete(flightKey);
     }
@@ -149,4 +182,10 @@ export async function fetchPortfolioLivePricesClient(
 
   liveQuotesInflight.set(flightKey, promise);
   return promise;
+}
+
+export async function fetchPortfolioLivePricesClient(
+  symbols: string[],
+): Promise<Record<string, number | null>> {
+  return (await fetchPortfolioLiveMarksClient(symbols)).prices;
 }

@@ -1,11 +1,14 @@
 "use client";
 
+import type { PortfolioChartLiveTailInput } from "@/components/portfolio/use-portfolio-chart-live-tail";
+import { applyPortfolioChartLiveTail } from "@/lib/portfolio/portfolio-chart-live-tail";
 import { chartPlotBackdropColor, resolveFsColor, resolveFsColorWithAlpha } from "@/lib/theme/resolve-fs-color";
 import {
   memo,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MutableRefObject,
@@ -3839,6 +3842,7 @@ function PortfolioOverviewChartInner({
   hideChrome = false,
   fixedRange = null,
   card = false,
+  liveTail = null,
 }: {
   transactions: PortfolioTransaction[];
   /** Current open equity cost basis; aligns benchmark $ line with “invested” under Total value. */
@@ -3851,6 +3855,8 @@ function PortfolioOverviewChartInner({
   fixedRange?: PortfolioChartRange | null;
   /** Optional elevated card chrome (asset pages stay flush; portfolio Overview is flush by default). */
   card?: boolean;
+  /** Accepted-mark valuation for the latest point (same marks as the Value cards). */
+  liveTail?: PortfolioChartLiveTailInput | null;
 }) {
   const metric: PortfolioChartMetricMode = "value";
   const [range, setRange] = useState<PortfolioChartRange>(fixedRange ?? "1y");
@@ -4020,20 +4026,31 @@ function PortfolioOverviewChartInner({
     return () => ac.abort();
   }, [fetchNasdaq, range, canLoad, coverFromYmd]);
 
+  /** Server history with only the latest point on live marks; display-only (cache keeps server rows). */
+  const displayPoints = useMemo(() => {
+    if (loading || !liveTail) return points;
+    return applyPortfolioChartLiveTail(points, {
+      range,
+      transactions,
+      holdings: liveTail.holdings,
+      valuation: liveTail.valuation,
+    }).points;
+  }, [points, loading, liveTail, range, transactions]);
+
   useEffect(() => {
     if (!onPeriodSnapshot) return;
-    if (loading || points.length === 0) {
+    if (loading || displayPoints.length === 0) {
       onPeriodSnapshot(null);
       return;
     }
-    const last = points[points.length - 1]!;
+    const last = displayPoints[displayPoints.length - 1]!;
     onPeriodSnapshot({
       profitUsd: Number.isFinite(last.profit) ? last.profit : null,
       returnPct:
         last.returnPct != null && Number.isFinite(last.returnPct) ? last.returnPct : null,
-      values: downsampleValues(points),
+      values: downsampleValues(displayPoints),
     });
-  }, [points, loading, onPeriodSnapshot]);
+  }, [displayPoints, loading, onPeriodSnapshot]);
 
   return (
     <section
@@ -4098,7 +4115,7 @@ function PortfolioOverviewChartInner({
           <PortfolioValueHistoryChartPane
             metric={metric}
             range={range}
-            points={points}
+            points={displayPoints}
             loading={loading}
             transactions={transactions}
             showTrades={showTrades}

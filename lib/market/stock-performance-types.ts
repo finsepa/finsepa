@@ -6,6 +6,8 @@ export type StockAnnualReturn = {
 export type StockPerformance = {
   ticker: string;
   price: number | null;
+  /** Session date (yyyy-MM-dd) of the daily bar `price` comes from. */
+  priceDate?: string | null;
   d1: number | null;
   d5: number | null;
   /** ~7 trading days back vs prior close */

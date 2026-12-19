@@ -56,6 +56,8 @@ export type LiveQuoteCandidate = {
   stale?: boolean;
   /** Market event time (unix seconds). Prefer over fetch completion time. */
   quotedAtSec?: number | null;
+  /** `quotedAtSec` is fetch time (upstream had no event time). */
+  quotedAtInferred?: boolean;
   currency?: string | null;
 };
 
@@ -146,6 +148,7 @@ export function normalizeLiveQuoteCandidate(
     source: resolvedSource,
     stale: candidate.stale === true,
     quotedAtSec,
+    ...(candidate.quotedAtInferred === true && quotedAtSec != null ? { quotedAtInferred: true as const } : {}),
     currency: candidate.currency?.trim().toUpperCase() || identity.currency,
     ingestedAtMs: Date.now(),
   };
@@ -235,6 +238,7 @@ export function acceptedFromEquityLiveQuote(
     source: q.source,
     stale: q.stale,
     quotedAtSec: q.quotedAtSec,
+    quotedAtInferred: q.quotedAtInferred === true,
   });
   return result.ok ? result.quote : null;
 }

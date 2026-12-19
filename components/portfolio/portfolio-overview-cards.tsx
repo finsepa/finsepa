@@ -13,6 +13,10 @@ import {
 import { createPortal } from "react-dom";
 
 import { usePortfolioWorkspace } from "@/components/portfolio/portfolio-workspace-context";
+import {
+  PortfolioPendingMarksNote,
+  usePortfolioPendingMarks,
+} from "@/components/portfolio/portfolio-pending-marks";
 
 import { MOBILE_ELEVATED_CARD_CLASS } from "@/components/design-system/card-surface-styles";
 import { tooltipSurfaceClassName } from "@/components/design-system/tooltip-surface-styles";
@@ -42,6 +46,10 @@ import { findEquityLiveQuote } from "@/lib/market/equity-live-quotes-shared";
 import { getCryptoLiveQuotesSnapshot } from "@/lib/market/use-crypto-live-quotes";
 import { getEquityLiveQuotesSnapshot } from "@/lib/market/use-equity-live-quotes";
 import { isPortfolioCryptoSymbol } from "@/lib/portfolio/portfolio-crypto-symbol";
+import {
+  portfolioMarkFromPerformance,
+  type PortfolioMark,
+} from "@/lib/portfolio/portfolio-live-marks";
 
 const SPY_BENCHMARK = "SPY";
 
@@ -243,7 +251,8 @@ function PortfolioOverviewCardsInner({
     [transactions],
   );
 
-  const { applySymbolMarketPrices, holdingsLiveMarked } = usePortfolioWorkspace();
+  const { ingestPortfolioMarks, holdingsLiveMarked } = usePortfolioWorkspace();
+  const pendingMarks = usePortfolioPendingMarks(holdings);
 
   /**
    * Fill / provisional marks understate (or distort) lifetime %. Hold last live metrics
@@ -293,7 +302,7 @@ function PortfolioOverviewCardsInner({
 
   const applyOverviewPerformanceMarks = useCallback(
     (performanceBySymbol: Record<string, StockPerformance | null>) => {
-      const prices: Record<string, number> = {};
+      const marks: Record<string, PortfolioMark> = {};
       const liveCrypto = getCryptoLiveQuotesSnapshot();
       const liveEquity = getEquityLiveQuotesSnapshot();
       for (const [sym, perf] of Object.entries(performanceBySymbol)) {
@@ -304,14 +313,12 @@ function PortfolioOverviewCardsInner({
         }
         const equityTip = findEquityLiveQuote(liveEquity, upper);
         if (equityTip && !equityTip.stale) continue;
-        const px = perf?.price;
-        if (typeof px === "number" && Number.isFinite(px) && px > 0) {
-          prices[upper] = px;
-        }
+        const mark = portfolioMarkFromPerformance(upper, perf);
+        if (mark) marks[upper] = mark;
       }
-      applySymbolMarketPrices(prices);
+      if (Object.keys(marks).length) ingestPortfolioMarks(marks);
     },
-    [applySymbolMarketPrices],
+    [ingestPortfolioMarks],
   );
 
   const loadMarket = useCallback(async () => {
@@ -611,6 +618,9 @@ function PortfolioOverviewCardsInner({
                       </>
                     ) : null}
                   </p>
+                  {showEmptyPortfolioMetrics ? null : (
+                    <PortfolioPendingMarksNote pending={pendingMarks} className="mt-1" />
+                  )}
                 </>
               )}
             </div>
@@ -686,6 +696,7 @@ function PortfolioOverviewCardsInner({
                 />
               </p>
               <p className="text-sm text-fg-muted">{usd.format(displayInvested)} invested</p>
+              {showEmptyPortfolioMetrics ? null : <PortfolioPendingMarksNote pending={pendingMarks} />}
             </>
           )}
         </div>

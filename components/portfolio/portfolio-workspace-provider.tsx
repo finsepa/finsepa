@@ -162,10 +162,22 @@ import { useCryptoLiveQuotes } from "@/lib/market/use-crypto-live-quotes";
 import { findEquityLiveQuote } from "@/lib/market/equity-live-quotes-shared";
 import { useEquityLiveQuotes } from "@/lib/market/use-equity-live-quotes";
 import { portfolioEquityTipOverlayEnabled } from "@/lib/portfolio/portfolio-mark-policy";
+import {
+  equityRegularLiveMark,
+  mergePortfolioMarks,
+  portfolioExpectedEquitySessionYmd,
+  portfolioMarkPrices,
+  portfolioPendingMarksForSession,
+  type PortfolioMark,
+} from "@/lib/portfolio/portfolio-live-marks";
+import { subscribePortfolioLiveMarks } from "@/lib/portfolio/client-symbol-quotes";
 import { isPortfolioCryptoSymbol } from "@/lib/portfolio/portfolio-crypto-symbol";
 
 /** Default portfolio; created when the user deletes the last one. */
 const DEFAULT_PORTFOLIO_NAME = "My Portfolio";
+/** Post-close gap retry: ~5 min, bounded to ~2 h per session (EOD normally lands within ~1 h). */
+const PENDING_MARK_RECOVERY_INTERVAL_MS = 5 * 60_000;
+const PENDING_MARK_RECOVERY_MAX_ATTEMPTS = 24;
 
 type WorkspacePutResult =
   | { ok: true; updatedAt: string | null }
@@ -685,6 +697,15 @@ export function PortfolioWorkspaceProvider({
    */
   const [holdingsMarkToMarketReady, setHoldingsMarkToMarketReady] = useState(true);
   const [holdingsLiveMarked, setHoldingsLiveMarked] = useState(false);
+  /** Accepted session-tagged mark per symbol; display holdings are derived from it. */
+  const [holdingMarks, setHoldingMarks] = useState<Record<string, PortfolioMark>>({});
+  const holdingMarksRef = useRef(holdingMarks);
+  holdingMarksRef.current = holdingMarks;
+  const ingestPortfolioMarks = useCallback((incoming: Record<string, PortfolioMark>) => {
+    setHoldingMarks((prev) => mergePortfolioMarks(prev, incoming));
+  }, []);
+  useEffect(() => subscribePortfolioLiveMarks(ingestPortfolioMarks), [ingestPortfolioMarks]);
+  const lastQuoteRefreshAtRef = useRef(0);
   const holdingsQuoteRefreshGenRef = useRef(0);
   const appliedLedgerFingerprintRef = useRef<string | null>(null);
   /** Server `portfolio_workspace.updated_at` from last successful GET/PUT (optimistic concurrency). */
@@ -749,18 +770,35 @@ export function PortfolioWorkspaceProvider({
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
 
+  /**
+   * Holdings priced by the accepted mark ledger. Writers that set raw holdings (rebuild, add/edit,
+   * slow quote responses) can never override a newer accepted mark.
+   */
+  const markedHoldingsByPortfolioId = useMemo(() => {
+    const prices = portfolioMarkPrices(holdingMarks);
+    if (!Object.keys(prices).length) return holdingsByPortfolioId;
+    let changed = false;
+    const out: Record<string, PortfolioHolding[]> = {};
+    for (const [pid, holds] of Object.entries(holdingsByPortfolioId)) {
+      const next = applyLivePricesToHoldings(holds, prices);
+      if (next !== holds) changed = true;
+      out[pid] = next;
+    }
+    return changed ? out : holdingsByPortfolioId;
+  }, [holdingsByPortfolioId, holdingMarks]);
+
   const displayHoldingsByPortfolioId = useMemo(() => {
-    const out: Record<string, PortfolioHolding[]> = { ...holdingsByPortfolioId };
+    const out: Record<string, PortfolioHolding[]> = { ...markedHoldingsByPortfolioId };
     for (const p of portfolios) {
       if (!portfolioIsCombined(p)) continue;
       const from = p.combinedFrom ?? [];
       const lists = from
         .filter((sid) => portfolios.some((x) => x.id === sid && x.kind !== "combined"))
-        .map((sid) => holdingsByPortfolioId[sid] ?? []);
+        .map((sid) => markedHoldingsByPortfolioId[sid] ?? []);
       out[p.id] = mergeHoldingsBySymbol(lists);
     }
     return out;
-  }, [portfolios, holdingsByPortfolioId]);
+  }, [portfolios, markedHoldingsByPortfolioId]);
 
   const displayTransactionsByPortfolioId = useMemo(() => {
     const out: Record<string, PortfolioTransaction[]> = { ...transactionsByPortfolioId };
@@ -831,10 +869,25 @@ export function PortfolioWorkspaceProvider({
 
       void (async () => {
         try {
-          const { holdingsByPortfolioId: quoted, livePrices } =
-            await refreshHoldingsByPortfolioIdMarketPrices(slice);
-          if (holdingsQuoteRefreshGenRef.current === refreshGen) {
-            setHoldingsByPortfolioId((prev) => ({ ...prev, ...quoted }));
+          const { livePrices, marks } = await refreshHoldingsByPortfolioIdMarketPrices(slice);
+          lastQuoteRefreshAtRef.current = Date.now();
+          // Prices only — never restore the request-time holdings list (a trade added meanwhile
+          // must survive). Marks reach display through the accepted-mark ledger.
+          if (Object.keys(livePrices).length) {
+            setHoldingsByPortfolioId((prev) => {
+              let changed = false;
+              const next: Record<string, PortfolioHolding[]> = { ...prev };
+              for (const pid of Object.keys(slice)) {
+                const holds = prev[pid];
+                if (!holds?.length) continue;
+                const updated = applyLivePricesToHoldings(holds, livePrices);
+                if (updated !== holds) {
+                  next[pid] = updated;
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
           }
           if (opts?.recordQuotedLedger && holdingsQuoteRefreshGenRef.current === refreshGen) {
             quotedLedgerFingerprintRef.current = opts.recordQuotedLedger;
@@ -850,6 +903,10 @@ export function PortfolioWorkspaceProvider({
                 prevSession?.prices,
                 quotedSymbols,
                 livePrices,
+              ),
+              marks: mergePortfolioMarks(
+                mergePortfolioMarks(prevSession?.marks ?? {}, holdingMarksRef.current),
+                marks,
               ),
             });
           }
@@ -899,6 +956,7 @@ export function PortfolioWorkspaceProvider({
       const paintSessionMarks = () => {
         if (session?.prices && Object.keys(session.prices).length) {
           applySessionMarksToHoldings(rebuilt, session.prices);
+          if (session.marks) ingestPortfolioMarks(session.marks);
           setHoldingsLiveMarked(true);
         }
       };
@@ -932,6 +990,20 @@ export function PortfolioWorkspaceProvider({
 
       setDeferredQuotesPending(false);
 
+      // Outside RTH a session mark already on the expected session (verified last regular print
+      // or official close) is final evidence — reuse it so a reload during the post-close gap
+      // never falls back to the prior close. Prices are still not painted first.
+      if (session?.marks && !portfolioEquityTipOverlayEnabled(new Date())) {
+        const expected = portfolioExpectedEquitySessionYmd(new Date());
+        const sameSession: Record<string, PortfolioMark> = {};
+        for (const [sym, m] of Object.entries(session.marks)) {
+          if (m.kind !== "crypto_live" && m.kind !== "reference" && m.sessionYmd === expected) {
+            sameSession[sym] = m;
+          }
+        }
+        if (Object.keys(sameSession).length) ingestPortfolioMarks(sameSession);
+      }
+
       // Portfolio / home: always fetch live marks. Do **not** paint session first — a symbol
       // missed by a later batch stayed frozen in session (e.g. GOOGL at an old print) while
       // the stock page showed the real tip. Fill prices show briefly until quotes return.
@@ -941,7 +1013,7 @@ export function PortfolioWorkspaceProvider({
         keepReady: true,
       });
     },
-    [quoteSessionKey, runHoldingsQuoteRefresh, applySessionMarksToHoldings],
+    [quoteSessionKey, runHoldingsQuoteRefresh, applySessionMarksToHoldings, ingestPortfolioMarks],
   );
 
   const applyWorkspaceState = useCallback(
@@ -1764,47 +1836,41 @@ export function PortfolioWorkspaceProvider({
     [portfolios],
   );
 
-  /** Paint / refresh holdings from a symbol→USD map (EOD performance or live). */
+  /**
+   * Session-unknown fill (Overview EOD performance): offered as `reference` marks, which never
+   * override an accepted live / official mark and never bump the quote-session TTL.
+   */
   const applySymbolMarketPrices = useCallback(
-    (prices: Record<string, number>, opts?: { refreshQuoteSession?: boolean }) => {
-      const cleaned: Record<string, number> = {};
+    (prices: Record<string, number>) => {
+      const marks: Record<string, PortfolioMark> = {};
       for (const [raw, p] of Object.entries(prices)) {
         const sym = raw.trim().toUpperCase();
-        if (sym && typeof p === "number" && Number.isFinite(p) && p > 0) cleaned[sym] = p;
-      }
-      if (!Object.keys(cleaned).length) return;
-
-      setHoldingsByPortfolioId((prev) => {
-        let changed = false;
-        const next: Record<string, PortfolioHolding[]> = { ...prev };
-        for (const [pid, holds] of Object.entries(prev)) {
-          if (!holds.length) continue;
-          const updated = applyLivePricesToHoldings(holds, cleaned);
-          if (updated.some((h, i) => h !== holds[i])) {
-            next[pid] = updated;
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-
-      const ledger = appliedLedgerFingerprintRef.current;
-      if (ledger) {
-        const prevSession = readPortfolioQuoteSession(quoteSessionKey);
-        // Partial (crypto-only) marks must not bump `at`, or the 3-minute stock refresh sees a
-        // "fresh" session forever and stops re-quoting stocks.
-        const refreshAt = opts?.refreshQuoteSession ?? true;
-        if (refreshAt || prevSession?.ledger === ledger) {
-          writePortfolioQuoteSession(quoteSessionKey, {
-            ledger,
-            at: refreshAt ? Date.now() : (prevSession?.at ?? 0),
-            prices: { ...(prevSession?.prices ?? {}), ...cleaned },
-          });
+        if (sym && typeof p === "number" && Number.isFinite(p) && p > 0) {
+          marks[sym] = { price: p, kind: "reference", sessionYmd: null, asOfSec: null };
         }
       }
+      if (Object.keys(marks).length) ingestPortfolioMarks(marks);
     },
-    [quoteSessionKey],
+    [ingestPortfolioMarks],
   );
+
+  /** Keep the same-ledger quote session in step with accepted marks (TTL `at` unchanged). */
+  useEffect(() => {
+    const ledger = appliedLedgerFingerprintRef.current;
+    if (!ledger) return;
+    const prev = readPortfolioQuoteSession(quoteSessionKey);
+    if (!prev || prev.ledger !== ledger) return;
+    const real = Object.fromEntries(
+      Object.entries(holdingMarks).filter(([, m]) => m.kind !== "reference"),
+    );
+    if (!Object.keys(real).length) return;
+    writePortfolioQuoteSession(quoteSessionKey, {
+      ledger,
+      at: prev.at,
+      prices: { ...prev.prices, ...portfolioMarkPrices(real) },
+      marks: mergePortfolioMarks(prev.marks ?? {}, real),
+    });
+  }, [holdingMarks, quoteSessionKey]);
 
   /** Crypto holdings tick from the shared exchange poller; equities overlay Yahoo tips in session. */
   const cryptoHoldingSymbolsKey = useMemo(() => {
@@ -1835,8 +1901,15 @@ export function PortfolioWorkspaceProvider({
   const [equityLiveEnabled, setEquityLiveEnabled] = useState(
     () => portfolioEquityTipOverlayEnabled(new Date()),
   );
+  const [expectedEquitySessionYmd, setExpectedEquitySessionYmd] = useState(() =>
+    portfolioExpectedEquitySessionYmd(new Date()),
+  );
   useEffect(() => {
-    const tick = () => setEquityLiveEnabled(portfolioEquityTipOverlayEnabled(new Date()));
+    const tick = () => {
+      const now = new Date();
+      setEquityLiveEnabled(portfolioEquityTipOverlayEnabled(now));
+      setExpectedEquitySessionYmd(portfolioExpectedEquitySessionYmd(now));
+    };
     tick();
     const id = window.setInterval(tick, 30_000);
     return () => window.clearInterval(id);
@@ -1847,41 +1920,96 @@ export function PortfolioWorkspaceProvider({
     equityHoldingSymbols,
     { priority: 1 },
   );
-  const lastAppliedCryptoPricesFpRef = useRef("");
-  const lastAppliedEquityPricesFpRef = useRef("");
+  /** Receipt time of the current crypto poll snapshot (the shared store carries no per-quote stamp). */
+  const cryptoSnapshotSeenRef = useRef<{ snap: unknown; atSec: number }>({ snap: null, atSec: 0 });
   useEffect(() => {
     if (!liveCryptoQuotes || !cryptoHoldingSymbolsKey) return;
-    const prices: Record<string, number> = {};
+    if (cryptoSnapshotSeenRef.current.snap !== liveCryptoQuotes) {
+      cryptoSnapshotSeenRef.current = { snap: liveCryptoQuotes, atSec: Math.floor(Date.now() / 1000) };
+    }
+    const asOfSec = cryptoSnapshotSeenRef.current.atSec;
+    const marks: Record<string, PortfolioMark> = {};
     for (const sym of cryptoHoldingSymbolsKey.split(",")) {
       const q = findCryptoLiveQuote(liveCryptoQuotes, cryptoRouteBase(sym));
-      if (q) prices[sym] = q.price;
+      if (q) marks[sym] = { price: q.price, kind: "crypto_live", sessionYmd: null, asOfSec };
     }
-    if (!Object.keys(prices).length) return;
-    const fp = Object.keys(prices)
-      .sort()
-      .map((sym) => `${sym}:${prices[sym]}`)
-      .join("|");
-    if (fp === lastAppliedCryptoPricesFpRef.current) return;
-    lastAppliedCryptoPricesFpRef.current = fp;
-    applySymbolMarketPrices(prices, { refreshQuoteSession: false });
-  }, [liveCryptoQuotes, cryptoHoldingSymbolsKey, applySymbolMarketPrices]);
+    if (Object.keys(marks).length) ingestPortfolioMarks(marks);
+  }, [liveCryptoQuotes, cryptoHoldingSymbolsKey, ingestPortfolioMarks]);
   useEffect(() => {
     if (!equityLiveEnabled || !liveEquityQuotes || !equityHoldingSymbolsKey) return;
-    const prices: Record<string, number> = {};
+    const now = new Date();
+    const marks: Record<string, PortfolioMark> = {};
     for (const sym of equityHoldingSymbolsKey.split(",")) {
       const q = findEquityLiveQuote(liveEquityQuotes, sym);
-      // Never apply stale last-good as a live portfolio mark.
-      if (q && !q.stale) prices[sym] = q.price;
+      // Stale last-good, extended-hours and prior-session prints never mark the portfolio.
+      const mark = q ? equityRegularLiveMark(q, now) : null;
+      if (mark) marks[sym] = mark;
     }
-    if (!Object.keys(prices).length) return;
-    const fp = Object.keys(prices)
-      .sort()
-      .map((sym) => `${sym}:${prices[sym]}`)
-      .join("|");
-    if (fp === lastAppliedEquityPricesFpRef.current) return;
-    lastAppliedEquityPricesFpRef.current = fp;
-    applySymbolMarketPrices(prices, { refreshQuoteSession: false });
-  }, [equityLiveEnabled, liveEquityQuotes, equityHoldingSymbolsKey, applySymbolMarketPrices]);
+    if (Object.keys(marks).length) ingestPortfolioMarks(marks);
+  }, [equityLiveEnabled, liveEquityQuotes, equityHoldingSymbolsKey, ingestPortfolioMarks]);
+
+  /**
+   * Session boundary (open / close) and tab resume: one batch re-quote on portfolio routes so
+   * marks move to the new session's policy. Reuses the batch route — no added polling.
+   */
+  const refreshEagerMarksNow = useCallback(() => {
+    if (!portfolioPathnameUsesEagerLiveQuotes(pathnameRef.current)) return;
+    const slice: Record<string, PortfolioHolding[]> = {};
+    for (const p of portfoliosRef.current) {
+      if (portfolioIsCombined(p)) continue;
+      const holds = holdingsByPortfolioIdRef.current[p.id];
+      if (holds?.length) slice[p.id] = holds;
+    }
+    if (!Object.keys(slice).length) return;
+    const ledger = appliedLedgerFingerprintRef.current;
+    runHoldingsQuoteRefresh(
+      slice,
+      ledger ? { recordQuotedLedger: ledger, keepReady: true } : { keepReady: true },
+    );
+  }, [runHoldingsQuoteRefresh]);
+  const prevEquityLiveEnabledRef = useRef(equityLiveEnabled);
+  useEffect(() => {
+    if (prevEquityLiveEnabledRef.current === equityLiveEnabled) return;
+    prevEquityLiveEnabledRef.current = equityLiveEnabled;
+    if (!workspaceHydrated && !portfolioBootstrapFromLocal) return;
+    refreshEagerMarksNow();
+  }, [equityLiveEnabled, workspaceHydrated, portfolioBootstrapFromLocal, refreshEagerMarksNow]);
+  /** Open equity positions still on a prior-session mark (all real portfolios). */
+  const pendingMarkSymbolsKey = useMemo(() => {
+    const all: PortfolioHolding[] = [];
+    for (const p of portfolios) {
+      if (portfolioIsCombined(p)) continue;
+      const holds = holdingsByPortfolioId[p.id];
+      if (holds?.length) all.push(...holds);
+    }
+    return portfolioPendingMarksForSession(all, holdingMarks, expectedEquitySessionYmd).symbols.join(",");
+  }, [portfolios, holdingsByPortfolioId, holdingMarks, expectedEquitySessionYmd]);
+  // Post-close gap recovery: while a prior close is shown outside RTH, re-run the batch quote on
+  // a slow bounded cadence until the session's evidence / official close is accepted. Stops as
+  // soon as nothing is pending; RTH relies on the live store instead (no added polling there).
+  useEffect(() => {
+    if (!pendingMarkSymbolsKey || equityLiveEnabled) return;
+    let attempts = 0;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      attempts += 1;
+      if (attempts > PENDING_MARK_RECOVERY_MAX_ATTEMPTS) {
+        window.clearInterval(id);
+        return;
+      }
+      refreshEagerMarksNow();
+    }, PENDING_MARK_RECOVERY_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [pendingMarkSymbolsKey, equityLiveEnabled, expectedEquitySessionYmd, refreshEagerMarksNow]);
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.hidden) return;
+      if (Date.now() - lastQuoteRefreshAtRef.current < PORTFOLIO_QUOTE_SESSION_TTL_MS) return;
+      refreshEagerMarksNow();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [refreshEagerMarksNow]);
 
   /** Continuous-price ledger repair (strip auto CA splits / reverse as-traded heals). Silent. */
   const stockSplitsFpRef = useRef(new Map<string, string>());
@@ -3269,6 +3397,9 @@ export function PortfolioWorkspaceProvider({
       setPortfolioTransactions,
       setPortfolioHoldings,
       applySymbolMarketPrices,
+      ingestPortfolioMarks,
+      holdingMarks,
+      expectedEquitySessionYmd,
       removePortfolioTransaction,
       removePortfolioTransactions,
       restorePortfolioTransaction,
@@ -3288,6 +3419,9 @@ export function PortfolioWorkspaceProvider({
       setPortfolioTransactions,
       setPortfolioHoldings,
       applySymbolMarketPrices,
+      ingestPortfolioMarks,
+      holdingMarks,
+      expectedEquitySessionYmd,
       removePortfolioTransaction,
       removePortfolioTransactions,
       restorePortfolioTransaction,

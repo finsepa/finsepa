@@ -1563,6 +1563,8 @@ export type StockSpotQuote = {
   previousClose: number | null;
   /** Trade / quote UNIX seconds when known (EODHD realtime timestamp or minute bar). */
   quotedAtSec?: number | null;
+  /** `quotedAtSec` is fetch time — the upstream row had no event time. */
+  quotedAtInferred?: true;
   /** Diagnostic — matches crypto live-price `source` (ws tip vs EODHD REST vs chart). */
   source?: "ws" | "massive" | "yahoo" | "tiingo" | "realtime" | "delayed" | "chart";
   /**
@@ -1810,6 +1812,7 @@ export async function getStockSpotQuoteForApi(ticker: string): Promise<StockSpot
         price: tip.price,
         previousClose,
         quotedAtSec: tip.quotedAtSec,
+        ...(tip.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
         source: tip.source,
         stale: false,
       };

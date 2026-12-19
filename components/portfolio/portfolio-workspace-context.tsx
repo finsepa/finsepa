@@ -12,6 +12,7 @@ import type {
   PortfolioPrivacy,
   PortfolioTransaction,
 } from "@/components/portfolio/portfolio-types";
+import type { PortfolioMark } from "@/lib/portfolio/portfolio-live-marks";
 
 export type PortfolioWorkspaceContextValue = {
   portfolios: PortfolioEntry[];
@@ -89,6 +90,12 @@ export type PortfolioWorkspaceContextValue = {
    * Used so Value / top-bar match the chart’s last-close mark family.
    */
   applySymbolMarketPrices: (prices: Record<string, number>, opts?: { refreshQuoteSession?: boolean }) => void;
+  /** Offer session-tagged marks; only accepted ones (see `acceptPortfolioMark`) reach holdings. */
+  ingestPortfolioMarks: (marks: Record<string, PortfolioMark>) => void;
+  /** Accepted mark per uppercase symbol — the single price every portfolio surface reads. */
+  holdingMarks: Readonly<Record<string, PortfolioMark>>;
+  /** US equity session marks must be on right now; changes at the open / close boundary. */
+  expectedEquitySessionYmd: string;
   /** Remove one ledger row and rebuild holdings from remaining trades (closes edit modal if it matched). */
   removePortfolioTransaction: (transaction: PortfolioTransaction) => Promise<void>;
   /** Remove many ledger rows by id (same rebuild as single delete; closes edit modal if its row is included). */

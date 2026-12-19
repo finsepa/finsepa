@@ -49,8 +49,6 @@ type Contributor = {
 type PeriodStartCloses = {
   closes: Record<string, number | null>;
   startYmds: Record<string, string>;
-  /** 1D only — values held shares at the live quote instead of the holding's stored value. */
-  livePrices?: Record<string, number>;
 };
 
 function normSymbol(s: string): string {
@@ -113,17 +111,15 @@ async function fetchDayQuotes(symbols: string[]): Promise<PeriodStartCloses> {
   const startYmd = localYmdDaysAgo(1);
   const closes: Record<string, number | null> = {};
   const startYmds: Record<string, string> = {};
-  const livePrices: Record<string, number> = {};
   for (const symbol of symbols) {
     startYmds[symbol] = startYmd;
     const row = byKey.get(normalizeWatchlistStorageKey(symbol));
     const price = row?.price;
     if (price == null || !Number.isFinite(price) || price <= 0) continue;
-    livePrices[symbol] = price;
     const pct = row?.pct1d;
     if (pct != null && Number.isFinite(pct) && pct > -100) closes[symbol] = price / (1 + pct / 100);
   }
-  return { closes, startYmds, livePrices };
+  return { closes, startYmds };
 }
 
 /** Results per `period|symbols` key, so flipping 1D ↔ 7D doesn't refetch. */
@@ -239,8 +235,9 @@ function buildContributors(
     const closeStart = a.symbols.map((s) => data.closes[s]).find((c) => c != null) ?? null;
     if (sharesStart > 0 && closeStart == null) continue;
     const startValue = sharesStart * (closeStart ?? 0);
-    const livePrice = a.symbols.map((s) => data.livePrices?.[s]).find((p) => p != null);
-    const valueNow = livePrice != null ? a.sharesNow * livePrice : a.valueNow;
+    // Holding value is on the accepted portfolio mark (regular session / official close), so
+    // contributors add up to the Home value move rather than an extended-hours watchlist print.
+    const valueNow = a.valueNow;
     const gainUsd = normalizeUsdForDisplay(valueNow - startValue - a.netCashInWeek);
     const base = startValue + a.buyCostInWeek;
     out.push({

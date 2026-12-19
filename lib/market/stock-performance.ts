@@ -103,7 +103,22 @@ export function computeStockPerformanceFromSortedDailyBars(
 
   const annualReturns = computeAnnualReturnsFromSortedDailyBars(sorted, now);
 
-  return { ticker: sym, price, d1, d5, d7, m1, m6, ytd, y1, y5, y10, all, annualReturns };
+  return {
+    ticker: sym,
+    price,
+    priceDate: last?.date ?? null,
+    d1,
+    d5,
+    d7,
+    m1,
+    m6,
+    ytd,
+    y1,
+    y5,
+    y10,
+    all,
+    annualReturns,
+  };
 }
 
 async function loadStockPerformanceUncached(ticker: string): Promise<StockPerformance> {

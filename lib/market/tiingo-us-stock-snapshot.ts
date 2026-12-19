@@ -7,6 +7,8 @@ export type TiingoUsStockLiveQuote = {
   price: number;
   previousClose: number | null;
   quotedAtSec: number;
+  /** `quotedAtSec` is fetch time — the Tiingo row had no timestamp. */
+  quotedAtInferred?: true;
   stale: boolean;
 };
 
@@ -24,6 +26,7 @@ export async function fetchTiingoUsStockLiveQuote(
     price: q.price,
     previousClose: q.previousClose,
     quotedAtSec: q.quotedAtSec,
+    ...(q.quotedAtInferred ? { quotedAtInferred: true as const } : {}),
     stale: q.stale,
   };
 }

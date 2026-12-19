@@ -5,6 +5,8 @@ import {
   mergePortfolioQuoteSessionPrices,
   portfolioQuoteSessionIsFresh,
   portfolioSliceHasSessionMarks,
+  readPortfolioQuoteSession,
+  writePortfolioQuoteSession,
   type PortfolioQuoteSessionPayload,
 } from "./portfolio-quote-session.ts";
 
@@ -44,5 +46,39 @@ describe("mergePortfolioQuoteSessionPrices", () => {
     assert.deepEqual(mergePortfolioQuoteSessionPrices(null, ["AAPL"], { AAPL: 10 }), {
       AAPL: 10,
     });
+  });
+});
+
+describe("quote session marks round-trip", () => {
+  const AAPL_T = Math.floor(Date.parse("2026-12-14T15:00:00Z") / 1000);
+  it("persists session-tagged marks, drops reference and price-mismatched marks", () => {
+    const store = new Map<string, string>();
+    const g = globalThis as { sessionStorage?: unknown };
+    const prior = g.sessionStorage;
+    g.sessionStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    };
+    try {
+      writePortfolioQuoteSession("k", {
+        ledger: "L",
+        at: 5,
+        prices: { AAPL: 210, MSFT: 400, BTC: 60_000 },
+        marks: {
+          AAPL: { price: 210, kind: "regular_live", sessionYmd: "2026-12-14", asOfSec: AAPL_T },
+          MSFT: { price: 400, kind: "reference", sessionYmd: null, asOfSec: null },
+          BTC: { price: 59_000, kind: "crypto_live", sessionYmd: null, asOfSec: 1_000 },
+        },
+      });
+      const read = readPortfolioQuoteSession("k");
+      assert.deepEqual(read?.prices, { AAPL: 210, MSFT: 400, BTC: 60_000 });
+      assert.deepEqual(read?.marks, {
+        AAPL: { price: 210, kind: "regular_live", sessionYmd: "2026-12-14", asOfSec: AAPL_T },
+      });
+      store.set("old", JSON.stringify({ ledger: "L", at: 1, prices: { AAPL: 1 } }));
+      assert.deepEqual(readPortfolioQuoteSession("old")?.marks, {});
+    } finally {
+      g.sessionStorage = prior;
+    }
   });
 });

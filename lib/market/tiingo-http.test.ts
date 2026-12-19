@@ -169,6 +169,24 @@ describe("fetchTiingoSnapshotQuotes", () => {
     assert.equal(map.has("GSPC.INDX"), false);
   });
 
+  it("flags fetch-time stamps when the row has no usable timestamp", async () => {
+    mock.method(globalThis, "fetch", async () => {
+      return new Response(
+        JSON.stringify([
+          snapshotRow("AAPL", 100, 99),
+          { ticker: "MSFT", tngoLast: 400, prevClose: 399 },
+          { ticker: "NVDA", tngoLast: 800, prevClose: 790, timestamp: "not-a-date" },
+        ]),
+        { status: 200 },
+      );
+    });
+    const map = await fetchTiingoSnapshotQuotes(["AAPL", "MSFT", "NVDA"]);
+    assert.equal(map.get("AAPL")?.quotedAtInferred, undefined);
+    assert.equal(map.get("AAPL")?.quotedAtSec, Math.floor(Date.parse("2026-03-01T14:30:00.000Z") / 1000));
+    assert.equal(map.get("MSFT")?.quotedAtInferred, true);
+    assert.equal(map.get("NVDA")?.quotedAtInferred, true);
+  });
+
   it("serves last-good stale on 429", async () => {
     seedTiingoLastGoodForTests({
       tiingoSymbol: "MSFT",

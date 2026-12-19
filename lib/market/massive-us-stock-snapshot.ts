@@ -8,6 +8,8 @@ export type MassiveUsStockLiveQuote = {
   /** Today's regular-session day close when the snapshot has one (post-market left column). */
   dayClose: number | null;
   quotedAtSec: number;
+  /** True when the upstream row had no usable event time and `quotedAtSec` is fetch time. */
+  quotedAtInferred?: true;
 };
 
 type MassiveSnapshotJson = {
@@ -82,12 +84,20 @@ export async function fetchMassiveUsStockLiveQuote(
       row.lastTrade?.t ?? row.lastQuote?.t ?? row.min?.t ?? row.updated,
       nowSec,
     );
+    // Event time only counts when it belongs to the price actually chosen.
+    const ownTs =
+      trade != null ? row.lastTrade?.t
+      : mid != null ? row.lastQuote?.t
+      : minClose != null ? row.min?.t
+      : undefined;
+    const quotedAtInferred = quotedAtSecFromNs(ownTs, -1) === -1;
 
     return {
       price,
       previousClose: positive(row.prevDay?.c),
       dayClose: positive(row.day?.c),
       quotedAtSec,
+      ...(quotedAtInferred ? { quotedAtInferred: true as const } : {}),
     };
   } catch {
     return null;

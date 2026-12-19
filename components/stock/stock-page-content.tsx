@@ -728,6 +728,7 @@ export function StockPageContent({
           price?: unknown;
           previousClose?: unknown;
           quotedAtSec?: unknown;
+          quotedAtInferred?: unknown;
           source?: unknown;
           stale?: unknown;
         };
@@ -767,6 +768,7 @@ export function StockPageContent({
                 source,
                 stale,
                 quotedAtSec,
+                quotedAtInferred: json.quotedAtInferred === true,
                 currency: "USD",
               })
             : null;

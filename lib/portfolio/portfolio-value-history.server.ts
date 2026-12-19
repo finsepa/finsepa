@@ -36,6 +36,7 @@ import { loadPortfolioEodBars } from "@/lib/portfolio/data/load-portfolio-eod-ba
 import { sessionMarkUsd, type SessionMarkMode } from "@/lib/portfolio/session-mark-price";
 import { netCashUsdUpTo } from "@/lib/portfolio/overview-metrics";
 import { effectiveSamplingRange } from "@/lib/portfolio/portfolio-chart-sampling";
+import { returnWindowForChartRange } from "@/lib/portfolio/portfolio-chart-return-window";
 import type { PortfolioChartRange, PortfolioValueHistoryPoint } from "@/lib/portfolio/portfolio-chart-types";
 import { replayTradeTransactionsToHoldingsUpTo } from "@/lib/portfolio/rebuild-holdings-from-trades";
 import { cumulativeRealizedGainUsdUpTo } from "@/lib/portfolio/realized-pnl-from-trades";
@@ -657,58 +658,6 @@ function oneSamplePerMonthFromTradingYmd(
   return [...new Set([fromYmd, ...dates, toYmd])].sort((a, b) => a.localeCompare(b));
 }
 
-
-function returnWindowForChartRange(
-  range: PortfolioChartRange,
-  now: Date,
-  firstTxYmd: string | null,
-): { startYmd: string; vStartZero: boolean } {
-  if (range === "all") {
-    const first = firstTxYmd ?? ymd(now);
-    const firstDt = parseYmd(first);
-    return {
-      startYmd: firstDt ? ymd(subDays(firstDt, 1)) : first,
-      vStartZero: true,
-    };
-  }
-
-  let start: string;
-  switch (range) {
-    case "1d":
-      start = ymd(subDays(now, 1));
-      break;
-    case "5d":
-      start = ymd(subDays(now, PORTFOLIO_5D_CALENDAR_DAYS));
-      break;
-    case "1m":
-      start = ymd(subMonths(now, 1));
-      break;
-    case "6m":
-      start = ymd(subMonths(now, 6));
-      break;
-    case "ytd":
-      start = ymd(startOfYear(now));
-      break;
-    case "1y":
-      start = ymd(subYears(now, 1));
-      break;
-    case "5y":
-      start = ymd(subYears(now, 5));
-      break;
-    default:
-      start = ymd(subMonths(now, 1));
-  }
-
-  // Match dietz-periods: if the window starts before first activity, use inception Dietz.
-  if (firstTxYmd && start < firstTxYmd) {
-    const firstDt = parseYmd(firstTxYmd);
-    return {
-      startYmd: firstDt ? ymd(subDays(firstDt, 1)) : firstTxYmd,
-      vStartZero: true,
-    };
-  }
-  return { startYmd: start, vStartZero: false };
-}
 
 /**
  * Stamps range-relative Return % and Total profit $ on history points.

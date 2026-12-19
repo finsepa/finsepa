@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  usePortfolioChartLiveTail,
+  type PortfolioChartLiveTailInput,
+} from "@/components/portfolio/use-portfolio-chart-live-tail";
 import dynamic from "next/dynamic";
 import {
   useEffect,
@@ -41,6 +45,10 @@ import {
   WATCHLIST_PANEL_WIDTH_PX,
 } from "@/components/layout/watchlist-rail-layout-context";
 import { usePortfolioWorkspace } from "@/components/portfolio/portfolio-workspace-context";
+import {
+  PortfolioPendingMarksNote,
+  usePortfolioPendingMarks,
+} from "@/components/portfolio/portfolio-pending-marks";
 import {
   portfolioIsCombined,
   portfolioIsDemo,
@@ -98,6 +106,7 @@ type HomePortfolioChartProps = {
   onPeriodSnapshot?: (snap: PortfolioChartPeriodSnapshot | null) => void;
   hideChrome?: boolean;
   fixedRange?: PortfolioChartRange | null;
+  liveTail?: PortfolioChartLiveTailInput | null;
 };
 
 const PortfolioOverviewChart = dynamic(
@@ -352,6 +361,8 @@ export function PortfolioHomePage() {
   }, [netWorthPortfolios, holdingsByPortfolioId, transactionsByPortfolioId]);
 
   const chartBenchmarkInvested = totalCostBasisInvested(aggregateHoldings);
+  const chartLiveTail = usePortfolioChartLiveTail(aggregateHoldings, aggregateTransactions);
+  const pendingMarks = usePortfolioPendingMarks(aggregateHoldings);
   const rangeLabel =
     HOME_CHART_RANGE_OPTIONS.find((o) => o.value === chartRange)?.label ?? "ALL";
 
@@ -407,6 +418,7 @@ export function PortfolioHomePage() {
                   <span className="text-fg-muted">{rangeLabel}</span>
                 </p>
               ) : null}
+              {valuesReady ? <PortfolioPendingMarksNote pending={pendingMarks} /> : null}
             </header>
 
             <SegmentedControl
@@ -467,6 +479,7 @@ export function PortfolioHomePage() {
                 onPeriodSnapshot={setPeriodSnap}
                 hideChrome
                 fixedRange={chartRange}
+                liveTail={chartLiveTail}
               />
             )}
           </div>

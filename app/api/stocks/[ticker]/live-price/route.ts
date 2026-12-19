@@ -36,7 +36,7 @@ export async function GET(request: Request, { params }: Ctx) {
       console.log("[live-price]", upper, { price, quotedAtSec, session });
     }
     return NextResponse.json(
-      { ticker: upper, price, quotedAtSec },
+      { ticker: upper, price, quotedAtSec, quotedAtInferred: true },
       { headers: { "Cache-Control": cacheControl } },
     );
   }
@@ -49,10 +49,9 @@ export async function GET(request: Request, { params }: Ctx) {
   }
 
   const quote = await getStockSpotQuoteForApi(routeTicker);
-  const quotedAtSec =
-    quote.quotedAtSec != null && Number.isFinite(quote.quotedAtSec)
-      ? quote.quotedAtSec
-      : Math.floor(Date.now() / 1000);
+  const hasEventTime = quote.quotedAtSec != null && Number.isFinite(quote.quotedAtSec);
+  const quotedAtSec = hasEventTime ? quote.quotedAtSec! : Math.floor(Date.now() / 1000);
+  const quotedAtInferred = !hasEventTime || quote.quotedAtInferred === true;
 
   if (process.env.NODE_ENV === "development") {
     console.log("[live-price]", upper, {
@@ -71,6 +70,7 @@ export async function GET(request: Request, { params }: Ctx) {
       price: quote.price,
       previousClose: quote.previousClose,
       quotedAtSec,
+      ...(quotedAtInferred ? { quotedAtInferred: true } : {}),
       source: quote.source ?? null,
       stale: quote.stale === true,
     },

@@ -12,6 +12,7 @@ export const PUBLIC_PORTFOLIO_VIEW_ID = "public-portfolio-view";
 
 const noop = () => {};
 const noopAsync = async () => {};
+const NO_MARKS: PortfolioWorkspaceContextValue["holdingMarks"] = Object.freeze({});
 
 export function PublicPortfolioViewProvider({
   portfolioName,
@@ -74,6 +75,9 @@ export function PublicPortfolioViewProvider({
       setPortfolioTransactions: () => false,
       setPortfolioHoldings: noop,
       applySymbolMarketPrices: noop,
+      ingestPortfolioMarks: noop,
+      holdingMarks: NO_MARKS,
+      expectedEquitySessionYmd: "",
       removePortfolioTransaction: noopAsync,
       removePortfolioTransactions: noopAsync,
       restorePortfolioTransaction: noopAsync,
