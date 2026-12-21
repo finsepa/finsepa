@@ -5,7 +5,7 @@ import { unstable_cache } from "next/cache";
 import { buildStockKeyStatsBundle } from "@/lib/market/stock-key-stats-bundle";
 import type { StockKeyStatsBundle } from "@/lib/market/stock-key-stats-bundle-types";
 
-export const STOCK_KEY_STATS_BUNDLE_CACHE_KEY = "stock-key-stats-bundle-v4-insiders-short";
+export const STOCK_KEY_STATS_BUNDLE_CACHE_KEY = "stock-key-stats-bundle-v8-statement-ttm-eps";
 export const STOCK_KEY_STATS_BUNDLE_REVALIDATE_SEC = 12 * 60 * 60;
 
 const getCachedKeyStatsBundle = unstable_cache(

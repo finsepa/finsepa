@@ -1,5 +1,5 @@
 import {
-  formatPercentMetric,
+  formatPercentPoints,
   formatRatio,
   formatUsdCompact,
   formatUsdPrice,
@@ -267,10 +267,13 @@ export function buildFixedFundamentalsYAxisTicks(max: number): number[] {
   return Array.from({ length: tickCount }, (_, i) => (top * (tickCount - 1 - i)) / (tickCount - 1));
 }
 
-/** Values stored as decimal ratios (0.13) or percent points (13) — normalize to percent points. */
+/**
+ * Charting percent metrics are decimal ratios on {@link ChartingSeriesPoint} (0.13 = 13%, 1.26 = 126%)
+ * — plot in percent points. A |x| ≤ 1 unit guess would plot growth above 100% as ~1%.
+ */
 export function chartingPercentPlotValue(raw: number): number {
   if (!Number.isFinite(raw)) return raw;
-  return Math.abs(raw) <= 1 && raw !== 0 ? raw * 100 : raw;
+  return raw * 100;
 }
 
 function axisMaxForChartingPercentPoints(rawMaxPlot: number): number {
@@ -303,7 +306,7 @@ export function formatFundamentalsAxisTickLabel(kind: ChartingMetricKind, p: num
     case "eps":
       return formatUsdPrice(p);
     case "percent":
-      return formatPercentMetric(p);
+      return formatPercentPoints(p);
     case "multiple":
     case "ratio":
       return formatRatio(p);

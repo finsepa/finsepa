@@ -1,6 +1,7 @@
 import "server-only";
 
 import { parseUnknownDateToUtcMs } from "@/lib/market/eodhd-fundamentals";
+import { currentQuarterlyGrowthFromRoot } from "@/lib/market/eodhd-key-stats-growth";
 import { buildStockTargetPricePayload } from "@/lib/market/stock-target-price-payload";
 import type {
   StockKeyIndicator,
@@ -205,15 +206,24 @@ function buildEarningsCountdownIndicator(
   ]);
 }
 
+function trendPeriod(row: Record<string, unknown>): string {
+  return typeof row.period === "string" ? row.period.trim() : "";
+}
+
+/** Annual EPS growth forecast in percent points — `Earnings.Trend` growth is a decimal ratio. */
 function extractEpsGrowthForecastPct(root: Record<string, unknown>): number | null {
   const earn = root.Earnings;
   if (earn && typeof earn === "object") {
     const trend = (earn as Record<string, unknown>).Trend;
     if (trend && typeof trend === "object") {
-      for (const row of Object.values(trend as Record<string, unknown>)) {
-        if (!row || typeof row !== "object") continue;
-        const growth = num((row as Record<string, unknown>).earningsEstimateGrowth);
-        if (growth != null) return asPercentDisplay(growth);
+      const rows = Object.values(trend as Record<string, unknown>).filter(
+        (r): r is Record<string, unknown> => Boolean(r) && typeof r === "object",
+      );
+      // “per year” copy: next fiscal year first, then current fiscal year.
+      for (const period of ["+1y", "0y"]) {
+        const row = rows.find((r) => trendPeriod(r) === period);
+        const growth = row ? num(row.earningsEstimateGrowth) : null;
+        if (growth != null) return growth * 100;
       }
     }
   }
@@ -267,26 +277,21 @@ export function buildSlowKeyIndicators(input: BuildSlowKeyIndicatorsInput): Stoc
     const direction: StockKeyIndicatorDirection = epsGrowth >= 0 ? "up" : "down";
     out.push(
       indicator("eps_growth_forecast", direction, [
-        { kind: "text", value: "Earnings are forecast to grow " },
+        { kind: "text", value: epsGrowth >= 0 ? "Earnings are forecast to grow " : "Earnings are forecast to decline " },
         { kind: "emphasis", value: fmtPct(epsGrowth) },
         { kind: "text", value: " per year" },
       ]),
     );
   }
 
-  const revYoyRaw = firstNum(hl, [
-    "QuarterlyRevenueGrowth",
-    "RevenueGrowthQuarterlyYoY",
-    "QuarterlyRevenueGrowthYOY",
-    "RevenueQuarterlyGrowth",
-    "QuarterlyRevenueGrowthYoy",
-  ]);
+  // Same current-quarter definition as Overview Key Stats (precise statement YoY, Highlights fallback).
+  const revYoyRaw = currentQuarterlyGrowthFromRoot(root).revenueYoy;
   if (revYoyRaw != null) {
-    const revYoy = asPercentDisplay(revYoyRaw);
+    const revYoy = revYoyRaw * 100;
     const direction: StockKeyIndicatorDirection = revYoy >= 0 ? "up" : "down";
     out.push(
       indicator("revenue_yoy", direction, [
-        { kind: "text", value: "Revenue grew " },
+        { kind: "text", value: revYoy >= 0 ? "Revenue grew " : "Revenue fell " },
         { kind: "emphasis", value: fmtPct(revYoy) },
         { kind: "text", value: " year-over-year (last quarter)" },
       ]),

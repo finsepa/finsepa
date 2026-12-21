@@ -3,7 +3,7 @@ import type { ChartingMetricId } from "@/lib/market/stock-charting-metrics";
 import {
   annualFundamentalsSlice,
   financialsRowHasNumericValues,
-  pctChange,
+  yoyPctChangeSeries,
 } from "@/lib/market/stock-financials-annual-slice";
 import { attachFinancialsRowCharts } from "@/lib/market/stock-financials-row-chart";
 import { attachTtmToFinancialsRows, ttmGrowthVsPriorYear } from "@/lib/market/stock-financials-ttm";
@@ -122,7 +122,10 @@ function incomeStatementTtmValue(
     case "revenue":
       return ttm.revenue;
     case "revenue_growth":
-      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.revenue, ttm.revenueYoy);
+      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.revenue, ttm.revenueYoy, {
+        kind: "flow",
+        annualYoyDecimal: (p) => p.revenueYoy,
+      });
     case "cost_of_revenue":
       return ttm.revenue != null && ttm.grossProfit != null ? ttm.revenue - ttm.grossProfit : null;
     case "gross_profit":
@@ -142,17 +145,26 @@ function incomeStatementTtmValue(
     case "net_income":
       return ttm.netIncome;
     case "net_income_growth":
-      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.netIncome, null);
+      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.netIncome, ttm.netIncomeYoy, {
+        kind: "flow",
+        annualYoyDecimal: (p) => p.netIncomeYoy,
+      });
     case "shares_out":
       return ttm.sharesOutstanding;
     case "shares_change":
-      return priorAnnual ? pctChange(ttm.sharesOutstanding, priorAnnual.sharesOutstanding) : null;
+      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.sharesOutstanding, ttm.sharesOutstandingYoy, {
+        kind: "stock",
+        annualYoyDecimal: (p) => p.sharesOutstandingYoy,
+      });
     case "eps_basic":
       return ttm.epsBasic;
     case "eps":
       return ttm.eps;
     case "eps_growth":
-      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.eps, ttm.epsYoy);
+      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.eps, ttm.epsYoy, {
+        kind: "flow",
+        annualYoyDecimal: (p) => p.epsYoy,
+      });
     case "fcf":
       return ttm.freeCashFlow;
     case "fcf_ps":
@@ -172,7 +184,10 @@ function incomeStatementTtmValue(
     case "dividend_growth": {
       const priorDps = priorAnnual?.dividendsPerShare ?? null;
       if (priorDps == null || !Number.isFinite(priorDps) || Math.abs(priorDps) < 1e-9) return null;
-      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.dividendsPerShare, ttm.dividendsPerShareYoy);
+      return ttmGrowthVsPriorYear(ttm, priorAnnual, (p) => p.dividendsPerShare, ttm.dividendsPerShareYoy, {
+        kind: "flow",
+        annualYoyDecimal: (p) => p.dividendsPerShareYoy,
+      });
     }
     case "ebitda":
       return ttm.ebitda;
@@ -223,32 +238,34 @@ export function buildIncomeStatementTableModel(
   const ebitda = pick((p) => p.ebitda);
   const ebit = pick((p) => p.ebit ?? p.operatingIncome);
 
-  const revenueGrowth: (number | null)[] = slice.map((p, i) => {
-    if (p.revenueYoy != null && Number.isFinite(p.revenueYoy)) return p.revenueYoy * 100;
-    if (i === 0) return null;
-    return pctChange(p.revenue, slice[i - 1]!.revenue);
-  });
+  /**
+   * Growth rows are year-over-year in both modes: series `*Yoy`, else the date-matched column one
+   * year earlier — never the adjacent column, which in quarterly tables would be QoQ under a YoY label.
+   */
+  const yoyPct = (
+    getYoy: (p: ChartingSeriesPoint) => number | null,
+    getValue: (p: ChartingSeriesPoint) => number | null,
+  ): (number | null)[] => {
+    const fallback = yoyPctChangeSeries(slice, getValue, periodMode);
+    return slice.map((p, i) => {
+      const y = getYoy(p);
+      if (y != null && Number.isFinite(y)) return y * 100;
+      return fallback[i] ?? null;
+    });
+  };
+
+  const revenueGrowth = yoyPct((p) => p.revenueYoy, (p) => p.revenue);
 
   const costOfRevenue = slice.map((p) => {
     if (p.revenue == null || p.grossProfit == null) return null;
     return p.revenue - p.grossProfit;
   });
 
-  const netIncomeGrowthResolved = slice.map((p, i) => {
-    if (i === 0) return null;
-    return pctChange(p.netIncome, slice[i - 1]!.netIncome);
-  });
+  const netIncomeGrowthResolved = yoyPct((p) => p.netIncomeYoy, (p) => p.netIncome);
 
-  const sharesChange = slice.map((p, i) => {
-    if (i === 0) return null;
-    return pctChange(p.sharesOutstanding, slice[i - 1]!.sharesOutstanding);
-  });
+  const sharesChange = yoyPct((p) => p.sharesOutstandingYoy, (p) => p.sharesOutstanding);
 
-  const epsGrowth = slice.map((p, i) => {
-    if (p.epsYoy != null && Number.isFinite(p.epsYoy)) return p.epsYoy * 100;
-    if (i === 0) return null;
-    return pctChange(p.eps, slice[i - 1]!.eps);
-  });
+  const epsGrowth = yoyPct((p) => p.epsYoy, (p) => p.eps);
 
   const fcfPerShare = slice.map((p) => {
     if (p.freeCashFlow == null || p.sharesOutstanding == null) return null;
@@ -259,15 +276,13 @@ export function buildIncomeStatementTableModel(
 
   const dividendsPerShare = pick((p) => p.dividendsPerShare);
 
-  const dividendGrowth = slice.map((p, i) => {
-    if (p.dividendsPerShareYoy != null && Number.isFinite(p.dividendsPerShareYoy)) {
-      return p.dividendsPerShareYoy * 100;
-    }
-    if (i === 0) return null;
-    const prev = slice[i - 1]!.dividendsPerShare;
-    if (prev == null || !Number.isFinite(prev) || Math.abs(prev) < 1e-9) return null;
-    return pctChange(p.dividendsPerShare, prev);
-  });
+  const dividendGrowth = yoyPct(
+    (p) => p.dividendsPerShareYoy,
+    (p) => {
+      const d = p.dividendsPerShare;
+      return d != null && Number.isFinite(d) && Math.abs(d) >= 1e-9 ? d : null;
+    },
+  );
 
   const grossMarginPct = pick((p) => (p.grossMargin != null ? p.grossMargin * 100 : null));
   const operatingMarginPct = pick((p) => (p.operatingMargin != null ? p.operatingMargin * 100 : null));

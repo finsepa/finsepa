@@ -33,6 +33,45 @@ export function annualFundamentalsSlice(
   return { columns, columnPeriodEnds, slice };
 }
 
+const MS_PER_DAY = 86400000;
+
+/**
+ * Index of the column one year before `slice[i]` (oldest → newest), matched by period-end date so
+ * quarterly tables compare the same fiscal quarter (not the adjacent quarter) and gaps don't shift it.
+ */
+export function indexOfPriorYearPeriod(
+  slice: readonly ChartingSeriesPoint[],
+  i: number,
+  periodMode: FundamentalsSeriesMode,
+): number | null {
+  const ms = (p: ChartingSeriesPoint) => Date.parse(`${p.periodEnd.slice(0, 10)}T12:00:00.000Z`);
+  const t = ms(slice[i]!);
+  if (!Number.isFinite(t)) return null;
+  const target = t - 365.25 * MS_PER_DAY;
+  const tol = (periodMode === "annual" ? 45 : 20) * MS_PER_DAY;
+  let best: { j: number; slip: number } | null = null;
+  for (let j = i - 1; j >= 0; j--) {
+    const tj = ms(slice[j]!);
+    if (!Number.isFinite(tj)) continue;
+    if (tj < target - tol) break;
+    const slip = Math.abs(tj - target);
+    if (slip <= tol && (!best || slip < best.slip)) best = { j, slip };
+  }
+  return best?.j ?? null;
+}
+
+/** Year-over-year % per column (percent points), date-matched via {@link indexOfPriorYearPeriod}. */
+export function yoyPctChangeSeries(
+  slice: readonly ChartingSeriesPoint[],
+  getter: (p: ChartingSeriesPoint) => number | null,
+  periodMode: FundamentalsSeriesMode,
+): (number | null)[] {
+  return slice.map((p, i) => {
+    const j = indexOfPriorYearPeriod(slice, i, periodMode);
+    return j == null ? null : pctChange(getter(p), getter(slice[j]!));
+  });
+}
+
 export function pctChange(cur: number | null, prev: number | null): number | null {
   if (cur == null || prev == null || !Number.isFinite(cur) || !Number.isFinite(prev)) return null;
   const a = Math.abs(prev);

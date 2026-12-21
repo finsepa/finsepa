@@ -10,7 +10,7 @@ import { resolveEquityLogoUrlFromTicker } from "@/lib/screener/resolve-equity-lo
 import type { ChartingSeriesPoint } from "@/lib/market/charting-series-types";
 import type { ChartingMetricId, ChartingMetricKind } from "@/lib/market/stock-charting-metrics";
 import { CHARTING_METRIC_FIELD, CHARTING_METRIC_KIND } from "@/lib/market/stock-charting-metrics";
-import { formatPercentMetric, formatUsdCompact, formatUsdPrice } from "@/lib/market/key-stats-basic-format";
+import { formatRatioAsPercent, formatUsdCompact, formatUsdPrice } from "@/lib/market/key-stats-basic-format";
 
 export type PeersCompareRow = {
   ticker: string;
@@ -43,7 +43,7 @@ function val(point: ChartingSeriesPoint | null, id: ChartingMetricId): number | 
 
 function formatByKind(kind: ChartingMetricKind, v: number | null): string {
   if (v == null) return "—";
-  if (kind === "percent") return formatPercentMetric(v);
+  if (kind === "percent") return formatRatioAsPercent(v);
   if (kind === "eps") return formatUsdPrice(v);
   if (kind === "usd") return formatUsdCompact(v);
   return formatUsdCompact(v);

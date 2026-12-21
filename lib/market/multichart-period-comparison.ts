@@ -1,7 +1,7 @@
 import type { ChartingSeriesPoint, FundamentalsSeriesMode } from "@/lib/market/charting-series-types";
 import { formatChartingPeriodAxisLabel } from "@/lib/market/charting-period-display";
 import {
-  formatPercentMetric,
+  formatRatioAsPercent,
   formatRatio,
   formatUsdCompact,
   formatUsdPrice,
@@ -32,9 +32,9 @@ function readMetricValue(row: ChartingSeriesPoint, metricId: ChartingMetricId): 
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/** Match {@link formatPercentMetric} — provider may send 0.556 or 55.6 for 55.6%. */
+/** Charting percent metrics are decimal ratios (0.556 = 55.6%, 1.26 = 126%). */
 export function toPercentPoints(n: number): number {
-  return Math.abs(n) <= 1 && n !== 0 ? n * 100 : n;
+  return n * 100;
 }
 
 function roundPercentPoints(n: number): number {
@@ -144,7 +144,7 @@ export function formatMultichartHeadlineValue(metricId: ChartingMetricId, v: num
     case "eps":
       return formatUsdPrice(v);
     case "percent":
-      return formatPercentMetric(v);
+      return formatRatioAsPercent(v);
     case "multiple":
     case "ratio":
       return formatRatio(v);

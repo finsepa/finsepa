@@ -1,10 +1,9 @@
 import "server-only";
 
-import { pickLatestBalanceSheetRow } from "@/lib/market/eodhd-balance-sheet";
+import { buildTtmChartingPointFromFundamentalsRoot } from "@/lib/market/eodhd-charting-series";
 import { fetchEodhdFundamentalsJson } from "@/lib/market/eodhd-fundamentals";
-import { pickLatestIncomeStatementRow } from "@/lib/market/eodhd-income-statement";
 import { pickLatestFinancialSubTable } from "@/lib/market/eodhd-pick-financial-block";
-import { formatPercentMetric, formatRatio } from "@/lib/market/key-stats-basic-format";
+import { formatRatio, formatRatioAsPercent, unknownUnitRateToRatio } from "@/lib/market/key-stats-basic-format";
 
 function num(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -24,71 +23,26 @@ function numFromRow(row: Record<string, unknown> | null, keys: string[]): number
   return null;
 }
 
-function firstNumFromSections(sections: (Record<string, unknown> | null | undefined)[], keys: string[]): number | null {
-  for (const sec of sections) {
+/** Highlights / Valuation are decimal ratios; `Financials.Ratios` rows may be percent points. */
+function ratioFromSections(
+  ratioSections: (Record<string, unknown> | null | undefined)[],
+  ratiosRow: Record<string, unknown> | null,
+  keys: string[],
+): number | null {
+  for (const sec of ratioSections) {
     const n = numFromRow(sec ?? null, keys);
     if (n != null) return n;
   }
-  return null;
-}
-
-/** Same construction as `computeDerivedMarginsAndReturns` in eodhd-charting-series. */
-function deriveRoceFromStatements(
-  incRow: Record<string, unknown> | null,
-  bsRow: Record<string, unknown> | null,
-): number | null {
-  const operatingIncome = numFromRow(incRow, [
-    "operatingIncome",
-    "OperatingIncome",
-    "operationIncome",
-    "operatingIncomeLoss",
-    "OperatingIncomeLoss",
-  ]);
-  const totalAssets = numFromRow(bsRow, ["totalAssets", "TotalAssets"]);
-  const currentLiabilities = numFromRow(bsRow, [
-    "totalCurrentLiabilities",
-    "TotalCurrentLiabilities",
-    "currentLiabilities",
-    "CurrentLiabilities",
-  ]);
-  if (operatingIncome == null || totalAssets == null || currentLiabilities == null) return null;
-  const cap = totalAssets - currentLiabilities;
-  if (!Number.isFinite(cap) || Math.abs(cap) < 1e-9) return null;
-  return operatingIncome / cap;
-}
-
-/** Same construction as `computeDerivedMarginsAndReturns` in eodhd-charting-series. */
-function deriveRoiFromStatements(
-  incRow: Record<string, unknown> | null,
-  bsRow: Record<string, unknown> | null,
-): number | null {
-  const netIncome = numFromRow(incRow, [
-    "netIncome",
-    "NetIncome",
-    "netIncomeApplicableToCommonShares",
-    "NetIncomeApplicableToCommonShares",
-  ]);
-  let debt = numFromRow(bsRow, ["shortLongTermDebtTotal", "totalDebt", "TotalDebt", "LongTermDebtTotal"]);
-  if (debt == null) {
-    const st = numFromRow(bsRow, ["shortTermDebt", "ShortTermDebt"]);
-    const lt = numFromRow(bsRow, ["longTermDebt", "LongTermDebt"]);
-    if (st != null || lt != null) debt = (st ?? 0) + (lt ?? 0);
-  }
-  const equity = numFromRow(bsRow, [
-    "totalStockholderEquity",
-    "TotalStockholderEquity",
-    "totalStockholdersEquity",
-    "ShareholdersEquity",
-    "ShareHolderEquity",
-  ]);
-  if (netIncome == null || debt == null || equity == null) return null;
-  const invested = Math.abs(debt) + Math.abs(equity);
-  if (invested < 1e-9) return null;
-  return netIncome / invested;
+  return unknownUnitRateToRatio(numFromRow(ratiosRow, keys));
 }
 
 export type KeyStatsReturnsRow = { label: string; value: string };
 
+/**
+ * Returns as decimal ratios. Provider TTM fields first, else derived from the TTM point
+ * (TTM income / cash flow over the most recent balance sheet) — same as charting
+ * `computeDerivedMarginsAndReturns`.
+ */
 export async function fetchEodhdKeyStatsReturns(
   ticker: string,
   fundamentalsRoot?: Record<string, unknown> | null,
@@ -99,78 +53,41 @@ export async function fetchEodhdKeyStatsReturns(
   const hl = root.Highlights && typeof root.Highlights === "object" ? (root.Highlights as Record<string, unknown>) : null;
   const val = root.Valuation && typeof root.Valuation === "object" ? (root.Valuation as Record<string, unknown>) : null;
   const ratiosRow = pickLatestFinancialSubTable(root, [["Ratios", "Financial_Ratios"]]);
-  const incRow = pickLatestIncomeStatementRow(root);
-  const bsRow = pickLatestBalanceSheetRow(root);
+  const ttm = buildTtmChartingPointFromFundamentalsRoot(root);
+  const pick = (keys: string[]) => ratioFromSections([hl, val], ratiosRow, keys);
 
-  const roe = num(
-    hl?.ReturnOnEquityTTM ?? hl?.ReturnOnEquity ?? hl?.ROE ?? val?.ReturnOnEquity ?? val?.ROE,
-  );
-  const roa = num(
-    hl?.ReturnOnAssetsTTM ?? hl?.ReturnOnAssets ?? hl?.ROA ?? val?.ReturnOnAssets ?? val?.ROA,
-  );
+  const roe = pick(["ReturnOnEquityTTM", "ReturnOnEquity", "ROE"]) ?? ttm?.returnOnEquity ?? null;
+  const roa = pick(["ReturnOnAssetsTTM", "ReturnOnAssets", "ROA"]) ?? ttm?.returnOnAssets ?? null;
+  const roce =
+    pick([
+      "ReturnOnCapitalEmployedTTM",
+      "ReturnOnCapitalEmployed",
+      "ROCE",
+      "roce",
+      "returnOnCapitalEmployed",
+      "ReturnOnCapitalEmployedRatio",
+      "ROCERatio",
+    ]) ??
+    ttm?.returnOnCapitalEmployed ??
+    null;
+  const roi =
+    pick(["ReturnOnInvestmentTTM", "ReturnOnInvestment", "ROI", "roi", "returnOnInvestment", "ReturnOnInvestmentRatio"]) ??
+    ttm?.returnOnInvestment ??
+    pick(["ReturnOnInvestedCapitalTTM", "ReturnOnInvestedCapital", "ROIC", "roic", "returnOnInvestedCapital"]);
 
-  let roce = firstNumFromSections([hl, val, ratiosRow], [
-    "ReturnOnCapitalEmployedTTM",
-    "ReturnOnCapitalEmployed",
-    "ROCE",
-    "roce",
-    "returnOnCapitalEmployed",
-    "ReturnOnCapitalEmployedRatio",
-    "ROCERatio",
-  ]);
-  if (roce == null) roce = deriveRoceFromStatements(incRow, bsRow);
-
-  let roi = firstNumFromSections([hl, val, ratiosRow], [
-    "ReturnOnInvestmentTTM",
-    "ReturnOnInvestment",
-    "ROI",
-    "roi",
-    "returnOnInvestment",
-    "ReturnOnInvestmentRatio",
-  ]);
-  if (roi == null) roi = deriveRoiFromStatements(incRow, bsRow);
-  if (roi == null) {
-    roi = firstNumFromSections([hl, val, ratiosRow], [
-      "ReturnOnInvestedCapitalTTM",
-      "ReturnOnInvestedCapital",
-      "ROIC",
-      "roic",
-      "returnOnInvestedCapital",
-    ]);
-  }
-
-  const cfRow = pickLatestFinancialSubTable(root, [["Cash_Flow", "CashFlow"]]);
-  let cashConversion = firstNumFromSections([hl, val, ratiosRow], [
-    "CashConversion",
-    "CashConversionRatio",
-    "CashConversionTTM",
-    "OperatingCashFlowToNetIncome",
-  ]);
-  if (cashConversion == null) {
-    const ocf = numFromRow(cfRow, [
-      "totalCashFromOperatingActivities",
-      "TotalCashFromOperatingActivities",
-      "operatingCashFlow",
-      "OperatingCashFlow",
-      "netCashProvidedByOperatingActivities",
-      "NetCashProvidedByOperatingActivities",
-    ]);
-    const netIncome = numFromRow(incRow, [
-      "netIncome",
-      "NetIncome",
-      "netIncomeApplicableToCommonShares",
-      "NetIncomeApplicableToCommonShares",
-    ]);
-    if (ocf != null && netIncome != null && Math.abs(netIncome) > 1e-9) {
-      cashConversion = ocf / netIncome;
-    }
-  }
+  /** Multiple (OCF ÷ net income), not a percent. */
+  const cashConversion =
+    numFromRow(hl, ["CashConversion", "CashConversionRatio", "CashConversionTTM", "OperatingCashFlowToNetIncome"]) ??
+    numFromRow(val, ["CashConversion", "CashConversionRatio", "CashConversionTTM", "OperatingCashFlowToNetIncome"]) ??
+    numFromRow(ratiosRow, ["CashConversion", "CashConversionRatio", "CashConversionTTM", "OperatingCashFlowToNetIncome"]) ??
+    ttm?.cashConversion ??
+    null;
 
   const rows: KeyStatsReturnsRow[] = [
-    { label: "Return on Equity (ROE)", value: roe != null ? formatPercentMetric(roe) : "—" },
-    { label: "Return on Assets (ROA)", value: roa != null ? formatPercentMetric(roa) : "—" },
-    { label: "Return on Capital Employed (ROCE)", value: roce != null ? formatPercentMetric(roce) : "—" },
-    { label: "Return on Investments (ROI)", value: roi != null ? formatPercentMetric(roi) : "—" },
+    { label: "Return on Equity (ROE)", value: roe != null ? formatRatioAsPercent(roe) : "—" },
+    { label: "Return on Assets (ROA)", value: roa != null ? formatRatioAsPercent(roa) : "—" },
+    { label: "Return on Capital Employed (ROCE)", value: roce != null ? formatRatioAsPercent(roce) : "—" },
+    { label: "Return on Investments (ROI)", value: roi != null ? formatRatioAsPercent(roi) : "—" },
     { label: "Cash Conversion", value: cashConversion != null ? formatRatio(cashConversion) : "—" },
   ];
 

@@ -413,6 +413,25 @@ export async function fetchFundamentalsRootForMetrics(ticker: string): Promise<R
   return root;
 }
 
+/**
+ * Same fiscal quarter keyed a few days apart (52/53-week filers: statement Saturday vs calendar
+ * month-end in `Earnings.History`). Without this the overlay adds a duplicate quarter.
+ */
+const SAME_QUARTER_MAX_DAYS = 15;
+
+function nearestPeriodKey(byPeriod: ReadonlyMap<string, unknown>, ymd: string): string | null {
+  const t = Date.parse(`${ymd}T12:00:00.000Z`);
+  if (!Number.isFinite(t)) return null;
+  let best: { key: string; slip: number } | null = null;
+  for (const key of byPeriod.keys()) {
+    const tk = Date.parse(`${key}T12:00:00.000Z`);
+    if (!Number.isFinite(tk)) continue;
+    const slip = Math.abs(tk - t);
+    if (slip <= SAME_QUARTER_MAX_DAYS * 86400000 && (!best || slip < best.slip)) best = { key, slip };
+  }
+  return best?.key ?? null;
+}
+
 /** Apply reported earnings onto charting points (quarterly) when income statements lag. */
 export function overlayReportedEarningsOnChartingPoints<T extends { periodEnd: string; revenue: number | null; eps: number | null }>(
   points: T[],
@@ -436,16 +455,18 @@ export function overlayReportedEarningsOnChartingPoints<T extends { periodEnd: s
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fiscalYmd)) continue;
     if (fiscalYmd > todayYmd && entry.eps == null && entry.revenueUsd == null) continue;
 
-    const existing = byPeriod.get(fiscalYmd);
+    const key = byPeriod.has(fiscalYmd) ? fiscalYmd : nearestPeriodKey(byPeriod, fiscalYmd) ?? fiscalYmd;
+    const existing = byPeriod.get(key);
     const pt = existing
       ? { ...existing }
       : ({ periodEnd: fiscalYmd, revenue: null, eps: null } as T);
 
     if (entry.revenueUsd != null) pt.revenue = entry.revenueUsd;
-    if (entry.eps != null) pt.eps = entry.eps;
+    // `epsActual` may be adjusted (NVDA Q4 FY26 1.62 vs GAAP diluted 1.76) — only fill quarters without statement EPS.
+    if (entry.eps != null && (pt.eps == null || !Number.isFinite(pt.eps))) pt.eps = entry.eps;
 
     if (entry.revenueUsd != null || entry.eps != null || existing) {
-      byPeriod.set(fiscalYmd, pt);
+      byPeriod.set(key, pt);
     }
   }
 

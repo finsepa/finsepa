@@ -133,13 +133,36 @@ export function formatEmployeesCount(n: number): string {
 }
 
 /**
- * Provider may send ratio (0.2203) or percent points (22.03).
- * Values with |x| ≤ 1 (and nonzero) are treated as ratios × 100.
+ * Unknown-unit sources only: provider may send ratio (0.2203) or percent points (22.03).
+ * Values with |x| ≤ 1 (and nonzero) are treated as ratios × 100, so a ratio above 1.0
+ * (growth > 100%, ROE > 100%) would render 100× too small — use {@link formatRatioAsPercent}
+ * whenever the value is known to be a decimal ratio (EODHD Highlights, derived fundamentals).
  */
 export function formatPercentMetric(n: number): string {
   if (!Number.isFinite(n)) return "—";
   const p = Math.abs(n) <= 1 && n !== 0 ? n * 100 : n;
-  return `${p.toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 })}%`;
+  return formatPercentPoints(p);
+}
+
+/** Decimal ratio → percent text (`1.032` → `103.20%`, `-0.0017` → `-0.17%`). */
+export function formatRatioAsPercent(ratio: number): string {
+  if (!Number.isFinite(ratio)) return "—";
+  return formatPercentPoints(ratio * 100);
+}
+
+/** Percent points → text (`25.5` → `25.50%`). */
+export function formatPercentPoints(points: number): string {
+  if (!Number.isFinite(points)) return "—";
+  return `${points.toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 })}%`;
+}
+
+/**
+ * Normalize a rate of unknown units (e.g. `Financials.Ratios` rows) to a decimal ratio.
+ * Only for sources that are documented to mix units; |x| > 1.5 is read as percent points.
+ */
+export function unknownUnitRateToRatio(n: number | null): number | null {
+  if (n == null || !Number.isFinite(n)) return null;
+  return Math.abs(n) > 1.5 ? n / 100 : n;
 }
 
 /** Valuation multiples (P/E, EV/EBITDA, etc.) */

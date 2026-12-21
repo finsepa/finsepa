@@ -25,6 +25,7 @@ import { limitFundamentalsHistoryPoints } from "@/lib/market/fundamentals-histor
 import {
   patchChartingTtmFromHighlights,
   rollupChartingPointsToTtm,
+  ttmYoyFromQuarterly,
 } from "@/lib/market/charting-ttm-rollup";
 import {
   CHARTING_METRIC_FIELD,
@@ -246,8 +247,40 @@ function getRatiosBlock(root: Record<string, unknown>, mode: FundamentalsSeriesM
   return null;
 }
 
-function mergeIncomeRow(p: ChartingSeriesPoint, row: Record<string, unknown>): void {
-  p.revenue = numFromRow(row, [
+/**
+ * True only for banking issuers (GIC/Industry "Banks"), not all financials (insurers, REITs, asset managers).
+ */
+export function isBankFundamentalsRoot(root: Record<string, unknown>): boolean {
+  const g = root.General && typeof root.General === "object" ? (root.General as Record<string, unknown>) : null;
+  if (!g) return false;
+  const gicIndustry = typeof g.GicIndustry === "string" ? g.GicIndustry.trim().toLowerCase() : "";
+  const gicGroup = typeof g.GicGroup === "string" ? g.GicGroup.trim().toLowerCase() : "";
+  const industry = typeof g.Industry === "string" ? g.Industry.trim().toLowerCase() : "";
+  return gicIndustry === "banks" || gicGroup === "banks" || /^banks\b/.test(industry);
+}
+
+/**
+ * For banks, EODHD's `totalRevenue` often reports gross revenue (including `interestExpense`),
+ * whereas bank earnings report Net Revenue (`netInterestIncome + nonInterestRevenue`).
+ * Only subtract `interestExpense` when all reconciliation & anti-double-subtraction guards pass.
+ */
+function normalizeBankNetRevenue(row: Record<string, unknown>, rawRevenue: number | null, grossProfit: number | null): number | null {
+  if (rawRevenue == null || !Number.isFinite(rawRevenue) || rawRevenue <= 0) return rawRevenue;
+  const ii = numFromRow(row, ["interestIncome", "InterestIncome"]);
+  const ie = numFromRow(row, ["interestExpense", "InterestExpense"]);
+  const nii = numFromRow(row, ["netInterestIncome", "NetInterestIncome"]);
+  if (ii == null || ie == null || nii == null || ii <= 0 || ie <= 0) return rawRevenue;
+  const tol = Math.max(1e6, Math.abs(ii) * 0.01);
+  if (Math.abs(ii - ie - nii) > tol) return rawRevenue;
+  if (rawRevenue <= ii) return rawRevenue;
+  const netRev = rawRevenue - ie;
+  if (netRev <= 0) return rawRevenue;
+  if (grossProfit != null && grossProfit > 0 && netRev < grossProfit * 0.99) return rawRevenue;
+  return netRev;
+}
+
+function mergeIncomeRow(p: ChartingSeriesPoint, row: Record<string, unknown>, isBank = false): void {
+  const rawRevenue = numFromRow(row, [
     "totalRevenue",
     "TotalRevenue",
     "revenue",
@@ -256,6 +289,7 @@ function mergeIncomeRow(p: ChartingSeriesPoint, row: Record<string, unknown>): v
     "Sales",
   ]);
   p.grossProfit = numFromRow(row, ["grossProfit", "GrossProfit", "grossIncome", "GrossIncome"]);
+  p.revenue = isBank ? normalizeBankNetRevenue(row, rawRevenue, p.grossProfit) : rawRevenue;
   p.sga = numFromRow(row, [
     "sellingGeneralAdministrative",
     "SellingGeneralAdministrative",
@@ -319,8 +353,6 @@ function mergeIncomeRow(p: ChartingSeriesPoint, row: Record<string, unknown>): v
     "epsDiluted",
     "dilutedEps",
     "DilutedEps",
-    "normalizedDilutedEPS",
-    "NormalizedDilutedEPS",
     "trailingEPS",
     "TrailingEPS",
     "EpsDiluted",
@@ -1436,15 +1468,42 @@ function fillDerivedRatioTableFields(p: ChartingSeriesPoint): void {
   }
 }
 
-function computeGrowthSeries(points: ChartingSeriesPoint[], mode: FundamentalsSeriesMode): void {
-  const yoyLag = mode === "annual" ? 1 : 4;
-  const cagr3Lag = mode === "annual" ? 3 : 12;
-  const cagr5Lag = mode === "annual" ? 5 : 20;
+const DAYS_PER_YEAR = 365.25;
 
+/**
+ * Index of the period ending `years` before `points[i]` (series sorted oldest → newest), matched by
+ * date rather than array offset so gaps, duplicates and 52/53-week fiscal calendars don't shift the
+ * comparison period. Tolerance covers 52/53-week drift (≤ 7 days/yr) and month-end vs weekday keys.
+ */
+function indexOfPeriodYearsBefore(
+  points: readonly ChartingSeriesPoint[],
+  i: number,
+  years: number,
+  mode: FundamentalsSeriesMode,
+): number | null {
+  const t = periodKeyToUtcMs(points[i]!.periodEnd);
+  if (t == null) return null;
+  const target = t - years * DAYS_PER_YEAR * MS_PER_DAY;
+  const tolMs = ((mode === "annual" ? 45 : 20) + 5 * (years - 1)) * MS_PER_DAY;
+  let best: { j: number; slip: number } | null = null;
+  for (let j = i - 1; j >= 0; j--) {
+    const tj = periodKeyToUtcMs(points[j]!.periodEnd);
+    if (tj == null) continue;
+    if (tj < target - tolMs) break;
+    const slip = Math.abs(tj - target);
+    if (slip <= tolMs && (!best || slip < best.slip)) best = { j, slip };
+  }
+  return best?.j ?? null;
+}
+
+function computeGrowthSeries(points: ChartingSeriesPoint[], mode: FundamentalsSeriesMode): void {
   for (let i = 0; i < points.length; i++) {
     const p = points[i]!;
-    if (i >= yoyLag) {
-      const prev = points[i - yoyLag]!;
+    const yoyIdx = indexOfPeriodYearsBefore(points, i, 1, mode);
+    const cagr3Idx = indexOfPeriodYearsBefore(points, i, 3, mode);
+    const cagr5Idx = indexOfPeriodYearsBefore(points, i, 5, mode);
+    if (yoyIdx != null) {
+      const prev = points[yoyIdx]!;
       if (p.revenue != null && prev.revenue != null && Math.abs(prev.revenue) > 1e-9) {
         p.revenueYoy = (p.revenue - prev.revenue) / Math.abs(prev.revenue);
       }
@@ -1488,8 +1547,8 @@ function computeGrowthSeries(points: ChartingSeriesPoint[], mode: FundamentalsSe
         p.freeCashFlowYoy = (p.freeCashFlow - prev.freeCashFlow) / Math.abs(prev.freeCashFlow);
       }
     }
-    if (i >= cagr3Lag) {
-      const prev = points[i - cagr3Lag]!;
+    if (cagr3Idx != null) {
+      const prev = points[cagr3Idx]!;
       if (p.revenue != null && prev.revenue != null && prev.revenue > 0 && p.revenue > 0) {
         p.revenue3yCagr = Math.pow(p.revenue / prev.revenue, 1 / 3) - 1;
       }
@@ -1498,8 +1557,8 @@ function computeGrowthSeries(points: ChartingSeriesPoint[], mode: FundamentalsSe
         if ((p.eps < 0) !== (prev.eps < 0)) p.eps3yCagr = null;
       }
     }
-    if (i >= cagr5Lag) {
-      const prev = points[i - cagr5Lag]!;
+    if (cagr5Idx != null) {
+      const prev = points[cagr5Idx]!;
       if (p.eps != null && prev.eps != null && Math.abs(prev.eps) > 1e-9 && p.eps !== 0) {
         p.eps5yCagr = Math.pow(Math.abs(p.eps / prev.eps), 1 / 5) - 1;
         if ((p.eps < 0) !== (prev.eps < 0)) p.eps5yCagr = null;
@@ -1717,14 +1776,22 @@ function periodEndKeyFromTtmRow(row: Record<string, unknown>, root: Record<strin
 export function buildTtmChartingPointFromFundamentalsRoot(
   root: Record<string, unknown>,
 ): ChartingSeriesPoint | null {
-  const fromProvider = buildTtmChartingPointFromProviderBlocks(root);
-  if (fromProvider) return finalizeTtmChartingPoint(fromProvider, root);
+  const memo = ttmPointByRoot.get(root);
+  if (memo !== undefined) return memo;
+  const built = buildTtmChartingPointUncached(root);
+  ttmPointByRoot.set(root, built);
+  return built;
+}
 
-  const quarterly = buildMergedPoints(root, "quarterly");
-  if (!quarterly?.length) return null;
-  const rolled = rollupChartingPointsToTtm(quarterly);
-  if (!rolled) return null;
-  return finalizeTtmChartingPoint(rolled, root);
+/** Key Stats sections + Financials share one fundamentals root object per request. */
+const ttmPointByRoot = new WeakMap<Record<string, unknown>, ChartingSeriesPoint | null>();
+
+function buildTtmChartingPointUncached(root: Record<string, unknown>): ChartingSeriesPoint | null {
+  const quarterly = buildMergedPoints(root, "quarterly") ?? [];
+  const base = buildTtmChartingPointFromProviderBlocks(root) ?? rollupChartingPointsToTtm(quarterly);
+  if (!base) return null;
+  Object.assign(base, ttmYoyFromQuarterly(quarterly, base.periodEnd));
+  return finalizeTtmChartingPoint(base, root);
 }
 
 function buildTtmChartingPointFromProviderBlocks(
@@ -1736,7 +1803,7 @@ function buildTtmChartingPointFromProviderBlocks(
 
   const periodEnd = periodEndKeyFromTtmRow(isTtm, root);
   const p = emptyPoint(periodEnd);
-  mergeIncomeRow(p, isTtm);
+  mergeIncomeRow(p, isTtm, isBankFundamentalsRoot(root));
 
   const bsRoot = getFinancialStatementRoot(root, "Balance_Sheet");
   const bsTtm = bsRoot ? pickTtmSubRow(bsRoot) : null;
@@ -1796,7 +1863,7 @@ function buildMergedPoints(root: Record<string, unknown>, mode: FundamentalsSeri
     const isRow = isBlock[k];
     if (!isRow || typeof isRow !== "object" || Array.isArray(isRow)) continue;
     const p = emptyPoint(k);
-    mergeIncomeRow(p, isRow as Record<string, unknown>);
+    mergeIncomeRow(p, isRow as Record<string, unknown>, isBankFundamentalsRoot(root));
 
     if (bsBlock) {
       const bsRow = findRowForPeriodKey(k, bsBlock, mode);
@@ -1852,7 +1919,7 @@ function enrichChartingPointsFromFinancialStatements(
     }
 
     const next = { ...p };
-    mergeIncomeRow(next, isRow);
+    mergeIncomeRow(next, isRow, isBankFundamentalsRoot(root));
     if (bsBlock) {
       const bsRow = findRowForPeriodKey(p.periodEnd, bsBlock, mode);
       if (bsRow) mergeBalanceRow(next, bsRow);
@@ -1954,7 +2021,7 @@ async function fetchChartingSeriesUncached(
 
 export const fetchChartingSeries = unstable_cache(
   async (ticker: string, mode: FundamentalsSeriesMode) => fetchChartingSeriesUncached(ticker, mode),
-  ["eodhd-charting-series-v27-ttm-rollup"],
+  ["eodhd-charting-series-v30-gaap-eps-overlay"],
   { revalidate: REVALIDATE_WARM },
 );
 

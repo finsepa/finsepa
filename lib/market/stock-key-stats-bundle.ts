@@ -54,7 +54,7 @@ export async function buildStockKeyStatsBundle(
   ] = await Promise.all([
     fetchEodhdKeyStatsBasic(ticker, root),
     fetchEodhdKeyStatsValuation(ticker, root),
-    fetchEodhdKeyStatsRevenueProfit(ticker, root, earningsActuals),
+    fetchEodhdKeyStatsRevenueProfit(ticker, root),
     fetchEodhdKeyStatsMargins(ticker, root),
     fetchEodhdKeyStatsGrowth(ticker, root, earningsActuals),
     fetchEodhdKeyStatsAssetsLiabilities(ticker, root),

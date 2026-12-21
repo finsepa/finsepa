@@ -1,8 +1,8 @@
 import "server-only";
 
-import { pickLatestBalanceSheetRow } from "@/lib/market/eodhd-balance-sheet";
+import { pickMostRecentBalanceSheetRow } from "@/lib/market/eodhd-balance-sheet";
 import { fetchEodhdFundamentalsJson } from "@/lib/market/eodhd-fundamentals";
-import { formatPercentMetric, formatUsdCompact } from "@/lib/market/key-stats-basic-format";
+import { formatRatioAsPercent, formatUsdCompact } from "@/lib/market/key-stats-basic-format";
 
 function num(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -32,7 +32,7 @@ export async function fetchEodhdKeyStatsAssetsLiabilities(
   if (!root) return null;
 
   const hl = root.Highlights && typeof root.Highlights === "object" ? (root.Highlights as Record<string, unknown>) : null;
-  const row = pickLatestBalanceSheetRow(root);
+  const row = pickMostRecentBalanceSheetRow(root);
 
   let totalAssets = numFromRow(row, ["totalAssets", "TotalAssets"]);
   let cash = numFromRow(row, [
@@ -43,7 +43,7 @@ export async function fetchEodhdKeyStatsAssetsLiabilities(
     "cashAndShortTermInvestments",
     "CashAndShortTermInvestments",
   ]);
-  const longTermDebt = numFromRow(row, ["longTermDebt", "LongTermDebt", "longTermDebtNoncurrent"]);
+  const longTermDebt = numFromRow(row, ["longTermDebt", "LongTermDebt", "longTermDebtTotal", "longTermDebtNoncurrent"]);
   const totalLiab = numFromRow(row, ["totalLiab", "TotalLiab", "totalLiabilities", "TotalLiabilities"]);
   const equity = numFromRow(row, [
     "totalStockholderEquity",
@@ -56,9 +56,15 @@ export async function fetchEodhdKeyStatsAssetsLiabilities(
   if (totalAssets == null && hl) totalAssets = num(hl.TotalAssets ?? hl.TotalAssetsTTM);
   if (cash == null && hl) cash = num(hl.CashAndCashEquivalents ?? hl.Cash);
 
+  /** Decimal ratio (total debt ÷ equity, 1.2 = 120%), same debt definition as Valuation “Cash/Debt”. */
   let debtToEquity = num(hl?.DebtToEquity ?? hl?.DebtEquityRatio ?? hl?.TotalDebtToEquity);
   if (debtToEquity == null && row) {
-    const debt = numFromRow(row, ["longTermDebt", "LongTermDebt", "shortLongTermDebtTotal", "totalDebt"]);
+    let debt = numFromRow(row, ["shortLongTermDebtTotal", "totalDebt", "TotalDebt"]);
+    if (debt == null) {
+      const st = numFromRow(row, ["shortTermDebt", "ShortTermDebt"]);
+      const lt = numFromRow(row, ["longTermDebt", "LongTermDebt", "longTermDebtTotal"]);
+      if (st != null || lt != null) debt = (st ?? 0) + (lt ?? 0);
+    }
     if (debt != null && equity != null && equity !== 0) {
       debtToEquity = debt / Math.abs(equity);
     }
@@ -70,7 +76,7 @@ export async function fetchEodhdKeyStatsAssetsLiabilities(
     { label: "Long Term Debt", value: longTermDebt != null ? formatUsdCompact(longTermDebt) : "—" },
     { label: "Total Liabilities", value: totalLiab != null ? formatUsdCompact(totalLiab) : "—" },
     { label: "Share Holder Equity", value: equity != null ? formatUsdCompact(equity) : "—" },
-    { label: "Debt/Equity", value: debtToEquity != null ? formatPercentMetric(debtToEquity) : "—" },
+    { label: "Debt/Equity", value: debtToEquity != null ? formatRatioAsPercent(debtToEquity) : "—" },
   ];
 
   return { rows };

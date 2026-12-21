@@ -3,7 +3,7 @@
 import type { ChartingSeriesPoint } from "@/lib/market/charting-series-types";
 import { formatChartingPeriodLabel } from "@/lib/market/charting-period-display";
 import {
-  formatPercentMetric,
+  formatRatioAsPercent,
   formatRatio,
   formatSharesOutstanding,
   formatUsdCompact,
@@ -51,7 +51,7 @@ export function formatChartingTableCell(kind: ChartingMetricKind, v: number | nu
     case "shares":
       return formatSharesOutstanding(v);
     case "percent":
-      return formatPercentMetric(v);
+      return formatRatioAsPercent(v);
     case "multiple":
     case "ratio":
       return formatRatio(v);

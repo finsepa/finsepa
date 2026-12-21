@@ -1,12 +1,11 @@
 import "server-only";
 
-import { pickLatestBalanceSheetRow } from "@/lib/market/eodhd-balance-sheet";
+import { pickMostRecentBalanceSheetRow } from "@/lib/market/eodhd-balance-sheet";
 import {
   extractMarketCapUsdFromFundamentalsRoot,
   fetchEodhdFundamentalsJson,
 } from "@/lib/market/eodhd-fundamentals";
-import { pickLatestIncomeStatementRow } from "@/lib/market/eodhd-income-statement";
-import { pickLatestFinancialSubTable } from "@/lib/market/eodhd-pick-financial-block";
+import { pickLatestFinancialSubTable, sumLatestFourQuarters } from "@/lib/market/eodhd-pick-financial-block";
 import { formatRatio } from "@/lib/market/key-stats-basic-format";
 
 function num(v: unknown): number | null {
@@ -79,10 +78,8 @@ export async function fetchEodhdKeyStatsValuation(
   const val = root.Valuation && typeof root.Valuation === "object" ? (root.Valuation as Record<string, unknown>) : null;
   const ss = root.SharesStats && typeof root.SharesStats === "object" ? (root.SharesStats as Record<string, unknown>) : null;
   const ar = root.AnalystRatings && typeof root.AnalystRatings === "object" ? (root.AnalystRatings as Record<string, unknown>) : null;
-  const row = pickLatestBalanceSheetRow(root);
+  const row = pickMostRecentBalanceSheetRow(root);
   const ratiosRow = pickLatestFinancialSubTable(root, [["Ratios", "Financial_Ratios"]]);
-  const cfRow = pickLatestFinancialSubTable(root, [["Cash_Flow", "CashFlow"]]);
-  const incRow = pickLatestIncomeStatementRow(root);
   const marketCap = extractMarketCapUsdFromFundamentalsRoot(root);
 
   const { peRatio, trailingPe } = livePeRatioPartsFromFundamentalsRoot(root);
@@ -123,17 +120,11 @@ export async function fetchEodhdKeyStatsValuation(
     "PriceToCashFlow",
   ]);
 
-  // Computed fallbacks when provider omits ratio fields (common on US large caps).
+  // Computed fallbacks when provider omits ratio fields — TTM flows over current market cap.
   if (ps == null && marketCap != null) {
-    let revenue = numFromRow(incRow, [
-      "totalRevenue",
-      "TotalRevenue",
-      "revenue",
-      "Revenue",
-      "totalRevenueFromOperations",
-      "Sales",
-    ]);
-    if (revenue == null && hl) revenue = num(hl.RevenueTTM ?? hl.Revenue ?? hl.TotalRevenue);
+    const revenue =
+      num(hl?.RevenueTTM) ??
+      sumLatestFourQuarters(root, [["Income_Statement", "IncomeStatement"]], ["totalRevenue", "TotalRevenue"]);
     if (revenue != null && revenue > 0) ps = marketCap / revenue;
   }
 
@@ -168,18 +159,19 @@ export async function fetchEodhdKeyStatsValuation(
   }
 
   if (priceFcf == null && marketCap != null) {
-    let fcf = cfRow
-      ? numFromRow(cfRow, ["freeCashFlow", "FreeCashFlow", "FreeCashFlows"])
-      : null;
-    if (fcf == null && hl) fcf = num(hl.FreeCashFlowTTM ?? hl.FreeCashFlow);
+    const fcf =
+      num(hl?.FreeCashFlowTTM) ??
+      sumLatestFourQuarters(root, [["Cash_Flow", "CashFlow"]], ["freeCashFlow", "FreeCashFlow", "FreeCashFlows"]);
     if (fcf != null && fcf > 0) priceFcf = marketCap / fcf;
   }
 
-  const evEbitda = num(
-    val?.EnterpriseValueEbitda ?? val?.EnterpriseValueEBITDA ?? val?.EVToEBITDA ?? hl?.EnterpriseValueEbitda,
+  /** EODHD sends exactly 0 when the multiple is unavailable (e.g. banks without EBITDA). */
+  const nonZero = (n: number | null) => (n === 0 ? null : n);
+  const evEbitda = nonZero(
+    num(val?.EnterpriseValueEbitda ?? val?.EnterpriseValueEBITDA ?? val?.EVToEBITDA ?? hl?.EnterpriseValueEbitda),
   );
-  const evSales = num(
-    val?.EnterpriseValueRevenue ?? val?.EnterpriseValueSales ?? val?.EVToSales ?? hl?.EnterpriseValueRevenue,
+  const evSales = nonZero(
+    num(val?.EnterpriseValueRevenue ?? val?.EnterpriseValueSales ?? val?.EVToSales ?? hl?.EnterpriseValueRevenue),
   );
 
   let cash = numFromRow(row, [

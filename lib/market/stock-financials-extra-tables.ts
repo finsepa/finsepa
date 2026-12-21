@@ -2,7 +2,7 @@ import type { ChartingSeriesPoint, FundamentalsSeriesMode } from "@/lib/market/c
 import {
   annualFundamentalsSlice,
   financialsRowHasNumericValues,
-  pctChange,
+  yoyPctChangeSeries,
 } from "@/lib/market/stock-financials-annual-slice";
 import type {
   IncomeStatementRowModel,
@@ -45,12 +45,6 @@ function perShare(total: number | null, shares: number | null): number | null {
   return total / shares;
 }
 
-function yoyGrowthSeries(
-  slice: ChartingSeriesPoint[],
-  getter: (p: ChartingSeriesPoint) => number | null,
-): (number | null)[] {
-  return slice.map((p, i) => (i === 0 ? null : pctChange(getter(p), getter(slice[i - 1]!))));
-}
 
 function otherLongTermLiabilities(p: ChartingSeriesPoint): number | null {
   const ncl = p.nonCurrentLiabilities;
@@ -69,7 +63,7 @@ function balanceSheetTtmValue(rowId: string, ttm: ChartingSeriesPoint, prior: Ch
     case "bs_cash_sti":
       return liquidCash(ttm);
     case "bs_cash_growth":
-      return ttmGrowthVsPriorYear(ttm, prior, liquidCash, null);
+      return ttmGrowthVsPriorYear(ttm, prior, liquidCash, null, { kind: "stock" });
     case "bs_ar":
       return ttm.netReceivables;
     case "bs_other_recv":
@@ -119,7 +113,7 @@ function balanceSheetTtmValue(rowId: string, ttm: ChartingSeriesPoint, prior: Ch
     case "bs_net_cash":
       return netCashDebt(ttm);
     case "bs_net_cash_growth":
-      return ttmGrowthVsPriorYear(ttm, prior, netCashDebt, null);
+      return ttmGrowthVsPriorYear(ttm, prior, netCashDebt, null, { kind: "stock" });
     case "bs_net_cash_ps":
       return perShare(netCashDebt(ttm), ttm.sharesOutstanding);
     case "bs_book":
@@ -149,7 +143,7 @@ export function buildBalanceSheetTableModel(
   const cashEq = pick(slice, (p) => p.cashEquivalents);
   const sti = pick(slice, (p) => p.shortTermInvestments);
   const cashSti = pick(slice, liquidCash);
-  const cashGrowth = yoyGrowthSeries(slice, liquidCash);
+  const cashGrowth = yoyPctChangeSeries(slice, liquidCash, periodMode);
   const ar = pick(slice, (p) => p.netReceivables);
   const otherRecv = pick(slice, (p) => p.otherReceivables);
   const tradeRecv = pick(slice, (p) => p.netReceivables);
@@ -174,7 +168,7 @@ export function buildBalanceSheetTableModel(
   const equity = pick(slice, (p) => p.shareholderEquity);
   const totalDebt = pick(slice, (p) => p.totalDebt);
   const netCash = pick(slice, netCashDebt);
-  const netCashGrowth = yoyGrowthSeries(slice, netCashDebt);
+  const netCashGrowth = yoyPctChangeSeries(slice, netCashDebt, periodMode);
   const netCashPs = pick(slice, (p) => perShare(netCashDebt(p), p.sharesOutstanding));
   const book = pick(slice, (p) => p.bookValue ?? p.shareholderEquity);
   const bookPs = pick(slice, (p) => perShare(p.bookValue ?? p.shareholderEquity, p.sharesOutstanding));
@@ -262,7 +256,10 @@ function cashFlowTtmValue(rowId: string, ttm: ChartingSeriesPoint, prior: Charti
     case "cf_op":
       return ttm.operatingCashFlow;
     case "cf_op_growth":
-      return ttmGrowthVsPriorYear(ttm, prior, (p) => p.operatingCashFlow, null);
+      return ttmGrowthVsPriorYear(ttm, prior, (p) => p.operatingCashFlow, ttm.operatingCashFlowYoy, {
+        kind: "flow",
+        annualYoyDecimal: (p) => p.operatingCashFlowYoy,
+      });
     case "cf_capex":
       return ttm.capitalExpenditures;
     case "cf_sale_ppe":
@@ -310,7 +307,10 @@ function cashFlowTtmValue(rowId: string, ttm: ChartingSeriesPoint, prior: Charti
     case "cf_fcf":
       return ttm.freeCashFlow;
     case "cf_fcf_growth":
-      return ttmGrowthVsPriorYear(ttm, prior, (p) => p.freeCashFlow, null);
+      return ttmGrowthVsPriorYear(ttm, prior, (p) => p.freeCashFlow, ttm.freeCashFlowYoy, {
+        kind: "flow",
+        annualYoyDecimal: (p) => p.freeCashFlowYoy,
+      });
     case "cf_fcf_margin":
       return ttm.fcfMargin != null ? ttm.fcfMargin * 100 : null;
     case "cf_fcf_ps":
@@ -341,7 +341,7 @@ export function buildCashFlowTableModel(
   const changeAp = pick(slice, (p) => p.cfChangeInAccountsPayable);
   const changeOtherOp = pick(slice, (p) => p.cfChangeInOtherOperating ?? p.cfChangeInWorkingCapital);
   const operatingCf = pick(slice, (p) => p.operatingCashFlow);
-  const operatingCfGrowth = yoyGrowthSeries(slice, (p) => p.operatingCashFlow);
+  const operatingCfGrowth = yoyPctChangeSeries(slice, (p) => p.operatingCashFlow, periodMode);
   const capex = pick(slice, (p) => p.capitalExpenditures);
   const salePpe = pick(slice, (p) => p.cfSaleOfPpe);
   const buyInv = pick(slice, (p) => p.cfPurchasesOfInvestments);
@@ -365,7 +365,7 @@ export function buildCashFlowTableModel(
   const fxEffect = pick(slice, (p) => p.cfExchangeRateEffect);
   const changeCash = pick(slice, (p) => p.changeInCash);
   const fcf = pick(slice, (p) => p.freeCashFlow);
-  const fcfGrowth = yoyGrowthSeries(slice, (p) => p.freeCashFlow);
+  const fcfGrowth = yoyPctChangeSeries(slice, (p) => p.freeCashFlow, periodMode);
   const fcfMargin = pick(slice, (p) => (p.fcfMargin != null ? p.fcfMargin * 100 : null));
   const fcfPs = pick(slice, fcfPerShareDisplay);
   const leveredFcf = pick(slice, (p) => p.leveredFreeCashFlow ?? p.freeCashFlow);
@@ -471,7 +471,10 @@ function totalShareholderReturnPct(slice: ChartingSeriesPoint[]): (number | null
 function ratiosTtmValue(rowId: string, ttm: ChartingSeriesPoint, prior: ChartingSeriesPoint | null): number | null {
   switch (rowId) {
     case "r_mcap_growth":
-      return ttmGrowthVsPriorYear(ttm, prior, (p) => p.marketCap, null);
+      return ttmGrowthVsPriorYear(ttm, prior, (p) => p.marketCap, null, {
+        kind: "stock",
+        annualYoyDecimal: (p) => p.marketCapYoy,
+      });
     case "r_ev":
       return ttm.enterpriseValue;
     case "r_last_close":
@@ -556,7 +559,7 @@ export function buildRatiosTableModel(
   if (!s) return null;
   const { columns, columnPeriodEnds, slice } = s;
 
-  const mcapGrowth = yoyGrowthSeries(slice, (p) => p.marketCap);
+  const mcapGrowth = yoyPctChangeSeries(slice, (p) => p.marketCap, periodMode);
   const ev = pick(slice, (p) => p.enterpriseValue);
   const lastClose = pick(slice, lastClosePrice);
   const pe = pick(slice, (p) => p.peRatio ?? p.trailingPe);

@@ -77,7 +77,37 @@ export function compareChartingPeriodColumnLabels(
   return (labelToSampleEnd.get(a) ?? "").localeCompare(labelToSampleEnd.get(b) ?? "");
 }
 
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+function periodEndYearMonth(periodEnd: string): { year: string; month: number } | null {
+  const s = periodEnd.trim();
+  const year = s.slice(0, 4);
+  const mm = Number(s.slice(5, 7));
+  if (!/^\d{4}$/.test(year) || !Number.isInteger(mm) || mm < 1 || mm > 12) return null;
+  return { year, month: mm };
+}
+
+/**
+ * Single-company period labels. Issuer fiscal-quarter naming is not known here (EODHD gives the FY-end
+ * month but not whether the issuer names years by start or end), and calendar quarters mislabel
+ * non-calendar filers (NVDA quarter ending Oct 2026 is fiscal Q3 FY27, not Q4) — so quarterly
+ * columns show the period-end month. Annual axis text is the calendar year in which the fiscal year ends.
+ */
 export function formatChartingPeriodAxisLabel(
+  periodEnd: string,
+  periodMode: "annual" | "quarterly",
+): string {
+  if (isChartingTtmPeriodEnd(periodEnd)) return CHARTING_TTM_PERIOD_END;
+  if (periodMode === "quarterly") {
+    const ym = periodEndYearMonth(periodEnd);
+    if (ym) return `${MONTH_SHORT[ym.month - 1]} '${ym.year.slice(2)}`;
+    return periodEnd.trim();
+  }
+  return formatCalendarPeriodAxisLabel(periodEnd, periodMode);
+}
+
+/** Cross-company compare keys: calendar quarter (`Q3 '25`) so different fiscal calendars align. */
+export function formatCalendarPeriodAxisLabel(
   periodEnd: string,
   periodMode: "annual" | "quarterly",
 ): string {
@@ -113,8 +143,20 @@ export function fundamentalsPeriodAxisShowsLabel(
   return index % 2 === 0 || (index === last && last > 0);
 }
 
-/** Primary line for chart axis + tables (annual = year; quarterly = `Q2 2025`). */
+/**
+ * Single-company title / table label: quarterly = period-end month (`Oct 2026`); annual = FY-end year,
+ * with the month spelled out when the fiscal year does not end in December (`FY Jan 2026`).
+ */
 export function formatChartingPeriodLabel(periodEnd: string, periodMode: "annual" | "quarterly"): string {
+  if (isChartingTtmPeriodEnd(periodEnd)) return CHARTING_TTM_PERIOD_END;
+  const ym = periodEndYearMonth(periodEnd);
+  if (!ym) return periodEnd.trim();
+  if (periodMode === "quarterly") return `${MONTH_SHORT[ym.month - 1]} ${ym.year}`;
+  return ym.month === 12 ? ym.year : `FY ${MONTH_SHORT[ym.month - 1]} ${ym.year}`;
+}
+
+/** Cross-company compare keys (annual = year; quarterly = calendar `Q2 2025`). */
+export function formatCalendarPeriodLabel(periodEnd: string, periodMode: "annual" | "quarterly"): string {
   if (isChartingTtmPeriodEnd(periodEnd)) return CHARTING_TTM_PERIOD_END;
   const s = periodEnd.trim();
   const year = s.slice(0, 4);

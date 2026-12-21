@@ -83,8 +83,8 @@ import type { ChartingSeriesPoint } from "@/lib/market/charting-series-types";
 import {
   appendChartingTtmPeriod,
   compareChartingPeriodColumnLabels,
-  formatChartingPeriodAxisLabel,
-  formatChartingPeriodLabel,
+  formatCalendarPeriodAxisLabel as formatChartingPeriodAxisLabel,
+  formatCalendarPeriodLabel as formatChartingPeriodLabel,
   fundamentalsPeriodAxisShowsLabel,
   parseChartingTtmPoint,
 } from "@/lib/market/charting-period-display";

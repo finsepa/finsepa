@@ -2,8 +2,12 @@ import "server-only";
 
 import { fetchEodhdFundamentalsJson } from "@/lib/market/eodhd-fundamentals";
 import { pickLatestIncomeStatementRow } from "@/lib/market/eodhd-income-statement";
-import { pickLatestFinancialSubTable } from "@/lib/market/eodhd-pick-financial-block";
-import { formatPercentMetric } from "@/lib/market/key-stats-basic-format";
+import { pickLatestFinancialSubTable, sumLatestFourQuarters } from "@/lib/market/eodhd-pick-financial-block";
+import {
+  formatPercentMetric,
+  formatRatioAsPercent,
+  unknownUnitRateToRatio,
+} from "@/lib/market/key-stats-basic-format";
 
 function num(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -215,10 +219,13 @@ export function buybackYieldRatioFromFundamentalsRoot(root: Record<string, unkno
 }
 
 function derivedPayoutRatioFromStatements(root: Record<string, unknown>): number | null {
+  const ttmDividends = sumLatestFourQuarters(root, [["Cash_Flow", "CashFlow"]], DIVIDENDS_PAID_KEYS);
+  const ttmNetIncome = sumLatestFourQuarters(root, [["Income_Statement", "IncomeStatement"]], NET_INCOME_KEYS);
   const cf = pickLatestFinancialSubTable(root, [["Cash_Flow", "CashFlow"]]);
   const inc = pickLatestIncomeStatementRow(root);
-  const dividendsPaid = numFromRow(cf, DIVIDENDS_PAID_KEYS);
-  const netIncome = numFromRow(inc, NET_INCOME_KEYS);
+  const useTtm = ttmDividends != null && ttmNetIncome != null;
+  const dividendsPaid = useTtm ? ttmDividends : numFromRow(cf, DIVIDENDS_PAID_KEYS);
+  const netIncome = useTtm ? ttmNetIncome : numFromRow(inc, NET_INCOME_KEYS);
   if (dividendsPaid == null || netIncome == null || Math.abs(netIncome) <= 1e-9) return null;
   return Math.abs(dividendsPaid) / Math.abs(netIncome);
 }
@@ -243,7 +250,12 @@ function resolvePayoutRatio(
   root: Record<string, unknown>,
   sections: (Record<string, unknown> | null | undefined)[],
 ): number | null {
-  const fromProvider = firstNumFromSections(sections, PAYOUT_KEYS);
+  // Highlights / Valuation are decimal ratios; the trailing `Financials.Ratios` row may be percent points.
+  const ratioSections = sections.slice(0, -1);
+  const ratiosRow = sections[sections.length - 1] ?? null;
+  const fromProvider =
+    firstNumFromSections(ratioSections, PAYOUT_KEYS) ??
+    unknownUnitRateToRatio(firstNumFromSections([ratiosRow], PAYOUT_KEYS));
   if (fromProvider != null) return fromProvider;
   return derivedPayoutRatioFromStatements(root);
 }
@@ -270,13 +282,18 @@ export async function fetchEodhdKeyStatsDividends(
   const ratiosRow = pickLatestFinancialSubTable(root, [["Ratios", "Financial_Ratios"]]);
   const sections = [hl, val, ratiosRow];
 
+  const splitsDividends =
+    root.SplitsDividends && typeof root.SplitsDividends === "object"
+      ? (root.SplitsDividends as Record<string, unknown>)
+      : null;
   const yieldRatio = resolveDividendYieldRatio(root, sections);
-  const payout = resolvePayoutRatio(root, sections);
+  const payout = resolvePayoutRatio(root, [splitsDividends, ...sections]);
   const buybacks = buybackYieldRatioFromFundamentalsRoot(root);
 
   const rows: KeyStatsDividendsRow[] = [
     { label: "Yield", value: yieldRatio != null ? formatPercentMetric(yieldRatio) : "—" },
-    { label: "Payout", value: payout != null ? formatPercentMetric(payout) : "—" },
+    /** Decimal ratio — payouts above 100% of earnings are real and must not shrink to “1.20%”. */
+    { label: "Payout", value: payout != null ? formatRatioAsPercent(payout) : "—" },
     { label: "Buybacks", value: buybacks != null ? formatPercentMetric(buybacks) : "—" },
   ];
 

@@ -358,7 +358,7 @@ function computeLineEndBadgeLayout(
       continue;
     }
     const last = data[data.length - 1]!;
-    const y = series.priceToCoordinate(last.value);
+    const y = series.priceToCoordinate(chartingPlotValueForKind(CHARTING_METRIC_KIND[id], last.value));
     if (y == null || !Number.isFinite(y)) {
       colorIdx += 1;
       continue;
@@ -403,9 +403,10 @@ function computeLinePointMarkersLayout(
     const data = baseTimeByPeriodEnd
       ? seriesDataUniformPeriodTimes(ordered, id, baseTimeByPeriodEnd, 0)
       : seriesData(ordered, id, 0);
+    const kind = CHARTING_METRIC_KIND[id];
     for (const pt of data) {
       const x = ts.timeToCoordinate(pt.time);
-      const y = series.priceToCoordinate(pt.value);
+      const y = series.priceToCoordinate(chartingPlotValueForKind(kind, pt.value));
       if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y)) continue;
       markers.push({
         key: `${id}-${pt.time}`,
@@ -3318,6 +3319,8 @@ export function ChartingWorkspace({
                     typeof (rawPoint as { value: unknown }).value === "number"
                       ? (rawPoint as { value: number }).value
                       : null;
+                  // Series data is in plot space (percent points); table formatters take decimal ratios.
+                  if (v != null && CHARTING_METRIC_KIND[id] === "percent") v /= 100;
                 }
               }
               const ci = seriesOrder.indexOf(id);

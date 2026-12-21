@@ -54,7 +54,7 @@ import {
   isChartingTtmPeriodEnd,
 } from "@/lib/market/charting-period-display";
 import {
-  formatPercentMetric,
+  formatRatioAsPercent,
   formatRatio,
   formatUsdCompact,
   formatUsdPrice,
@@ -289,7 +289,7 @@ function formatAxisValue(kind: ChartingMetricKind, p: number): string {
     case "eps":
       return formatUsdPrice(p);
     case "percent":
-      return formatPercentMetric(p);
+      return formatRatioAsPercent(p);
     case "multiple":
     case "ratio":
       return formatRatio(p);

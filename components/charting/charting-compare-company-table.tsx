@@ -1,7 +1,7 @@
 "use client";
 
 import type { ChartingSeriesPoint } from "@/lib/market/charting-series-types";
-import { formatChartingPeriodLabel } from "@/lib/market/charting-period-display";
+import { formatCalendarPeriodLabel as formatChartingPeriodLabel } from "@/lib/market/charting-period-display";
 import {
   CHARTING_METRIC_LABEL,
   readChartingMetricValue,
