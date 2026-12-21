@@ -13,6 +13,7 @@ import {
 import { CRYPTO_SCREENER_ALL, CRYPTO_SCREENER_PAGE2, CRYPTO_TOP10 } from "@/lib/market/crypto-meta";
 import type { IndexCardData } from "@/lib/screener/indices-today";
 import { indexCardsHaveAnyPrice } from "@/lib/screener/screener-index-card-fallbacks";
+import { TOP500_SNAPSHOT_MIN_ROWS } from "@/lib/screener/top500-snapshot-normalize";
 
 import { MARKET_SNAPSHOT_KEY, type MarketSnapshotKey } from "@/lib/market/market-snapshot-keys";
 
@@ -195,6 +196,13 @@ function marketSnapshotPayloadRejectReason(key: MarketSnapshotKey, payload: unkn
   }
   if (key === MARKET_SNAPSHOT_KEY.indicesTab && !isUsableIndicesTabPayload(payload)) {
     return "unusable_indices_tab";
+  }
+  // An empty / sparse screener build must not wipe the last good Companies universe.
+  if (
+    key === MARKET_SNAPSHOT_KEY.top500Market &&
+    !(Array.isArray(payload) && payload.length >= TOP500_SNAPSHOT_MIN_ROWS)
+  ) {
+    return "unusable_top500_market";
   }
   if (
     key === MARKET_SNAPSHOT_KEY.indexCards &&

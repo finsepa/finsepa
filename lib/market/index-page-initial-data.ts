@@ -37,6 +37,13 @@ import {
 import { computeStockPerformanceFromSortedDailyBars } from "@/lib/market/stock-performance";
 import type { StockPerformance } from "@/lib/market/stock-performance-types";
 import { loadStockStyleChartPointsForProviderSymbol } from "@/lib/market/stock-chart-data";
+import { loadUsCashIndexLive1D, usesUsCashIndexLive1D } from "@/lib/market/index-live-1d";
+import {
+  overlayPerformanceWithLivePrice,
+  priorCloseBeforeSession,
+} from "@/lib/market/index-live-1d-shared";
+import { usSessionYmdFromUnixSeconds } from "@/lib/market/chart-timestamp-format";
+import { getUsEquityMarketSession } from "@/lib/market/us-equity-market-session";
 import type { StockChartPoint, StockChartRange } from "@/lib/market/stock-chart-types";
 import { emptyAnnualReturns } from "@/lib/market/stock-annual-returns";
 import { isSingleAssetMode } from "@/lib/features/single-asset";
@@ -89,10 +96,16 @@ function emptyPayload(routeSymbol: string): IndexPageInitialData {
 
 /**
  * Index charts → same stock range strategies + HOT cache as equities.
- * No live 1D path. Non-US symbols skip US RTH filters.
+ * Live US cash 1D during RTH bypasses this (see `getIndexChartPoints`). Non-US symbols skip US RTH filters.
  */
 const getIndexChartPointsCached = unstable_cache(
-  async (providerSymbol: string, range: StockChartRange, noUsRth: "0" | "1"): Promise<StockChartPoint[]> => {
+  async (
+    providerSymbol: string,
+    range: StockChartRange,
+    noUsRth: "0" | "1",
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- cache-key segment only
+    _sessionKey: string,
+  ): Promise<StockChartPoint[]> => {
     return loadStockStyleChartPointsForProviderSymbol(providerSymbol, range, {
       disableUsSessionFilters: noUsRth === "1",
     });
@@ -101,15 +114,53 @@ const getIndexChartPointsCached = unstable_cache(
   { revalidate: REVALIDATE_HOT },
 );
 
+/** US 1D cache entries must not cross a session boundary (pre → RTH → post) or ET day. */
+function indexChartSessionKey(range: StockChartRange, noUsRth: "0" | "1", now: Date): string {
+  if (range !== "1D" || noUsRth === "1") return "";
+  const ymd = usSessionYmdFromUnixSeconds(Math.floor(now.getTime() / 1000));
+  return `${ymd}|${getUsEquityMarketSession(now)}`;
+}
+
 export async function getIndexChartPoints(
   symbol: string,
   range: StockChartRange,
-  _now: Date = new Date(),
+  now: Date = new Date(),
 ): Promise<StockChartPoint[]> {
   const sym = symbol.trim().toUpperCase();
   if (!sym || !isIndexChartRange(range)) return [];
+  if (range === "1D") {
+    const live = await loadUsCashIndexLive1D(sym, now);
+    if (live) return live.points;
+  }
   const noUsRth = indexDisablesUsSessionFilters(sym) ? "1" : "0";
-  return getIndexChartPointsCached(sym, range, noUsRth);
+  return getIndexChartPointsCached(sym, range, noUsRth, indexChartSessionKey(range, noUsRth, now));
+}
+
+/**
+ * RTH overlay for live US cash indices: 1D chart + header price/d1 from the same Yahoo prints,
+ * applied on read so a stale (pre-open / prior-segment) snapshot never paints the prior day.
+ */
+async function overlayIndexPageLive1D(data: IndexPageInitialData, now: Date): Promise<IndexPageInitialData> {
+  const sym = data.routeSymbol;
+  if (!usesUsCashIndexLive1D(sym) || getUsEquityMarketSession(now) !== "regular") return data;
+  const live = await loadUsCashIndexLive1D(sym, now);
+  if (!live) {
+    const points = await getIndexChartPoints(sym, DEFAULT_RANGE, now);
+    return { ...data, chart: { range: DEFAULT_RANGE, points } };
+  }
+  const priorClose = priorCloseBeforeSession(data.recentDailyCloses, live.sessionYmd);
+  return {
+    ...data,
+    chart: { range: DEFAULT_RANGE, points: live.points },
+    performance: overlayPerformanceWithLivePrice(data.performance, live.lastValue, priorClose),
+    live: {
+      source: live.source,
+      price: live.lastValue,
+      asOfSec: live.lastPrintSec,
+      sessionYmd: live.sessionYmd,
+      priorClose,
+    },
+  };
 }
 
 export async function loadIndexPageInitialDataUncached(routeSymbol: string): Promise<IndexPageInitialData> {
@@ -173,6 +224,12 @@ export async function loadIndexPageInitialData(routeSymbol: string): Promise<Ind
   const sym = routeSymbol.trim().toUpperCase();
   if (!sym) return emptyPayload("");
   if (isSingleAssetMode()) return emptyPayload(sym);
+  const page = await loadIndexPageInitialDataFromSnapshot(sym);
+  if (page.routeSymbol !== sym) return page;
+  return overlayIndexPageLive1D(page, new Date());
+}
+
+async function loadIndexPageInitialDataFromSnapshot(sym: string): Promise<IndexPageInitialData> {
 
   const segment = getRouteAssetPageCacheSegment("index");
   const cachedHit = await readRouteAssetPageSnapshot<IndexPageInitialData>("index", sym, segment, {

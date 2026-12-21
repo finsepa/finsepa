@@ -356,11 +356,41 @@ export async function buildScreenerCompaniesApiResponse(
   const ps = Math.min(50, Math.max(1, Math.trunc(pageSize))) || SCREENER_COMPANIES_PAGE_SIZE;
   const list = resolveScreenerCompaniesListMode(opts);
   const listKey = list.mode === "all" ? "all" : list.mode === "sector" ? `sector:${list.sector}` : `industry:${list.sector}:${list.industry}`;
-  return withScreenerUsMarketCache(
-    "screener-companies-api-response-v10-mcap-resort",
+  return withUsMarketCacheUnlessEmpty(
+    "screener-companies-api-response-v11-no-empty",
     () => buildScreenerCompaniesApiResponseUncached(p, ps, list),
     [String(p), String(ps), listKey],
+    (body) => list.mode === "all" && body.total === 0,
   );
+}
+
+class UncacheableEmptyResult<T> extends Error {
+  constructor(readonly value: T) {
+    super("[screener] empty result — not caching for this segment");
+  }
+}
+
+/** Same as {@link withScreenerUsMarketCache}, but an empty result (failed universe) is returned uncached. */
+async function withUsMarketCacheUnlessEmpty<T>(
+  baseKey: string,
+  loader: () => Promise<T>,
+  extraKeyParts: string[],
+  isEmpty: (value: T) => boolean,
+): Promise<T> {
+  try {
+    return await withScreenerUsMarketCache(
+      baseKey,
+      async () => {
+        const value = await loader();
+        if (isEmpty(value)) throw new UncacheableEmptyResult(value);
+        return value;
+      },
+      extraKeyParts,
+    );
+  } catch (error) {
+    if (error instanceof UncacheableEmptyResult) return error.value as T;
+    throw error;
+  }
 }
 
 /** Paginated screener crypto — full liquid universe ranked by snapshot market cap (CMC-style). */
@@ -546,10 +576,11 @@ export async function buildScreenerMarketTabApiResponse(
     return buildScreenerPagePayload(market, opts);
   }
   const listKey = market === "stocks" ? stocksMarketTabCacheKey(opts) : market;
-  return withScreenerUsMarketCache(
-    "screener-market-tab-payload-v7-mcap-resort",
+  return withUsMarketCacheUnlessEmpty(
+    "screener-market-tab-payload-v8-no-empty",
     () => buildScreenerPagePayload(market, opts),
     [market, listKey],
+    (payload) => listKey === "stocks:all" && payload.market === "stocks" && payload.stockRows.length === 0,
   );
 }
 

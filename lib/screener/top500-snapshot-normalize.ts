@@ -19,6 +19,38 @@ export function filterScreenerTop500ExcludedTickers<T extends { ticker: string }
 }
 
 /** Apply screener exclusions + length gate for `top500_market` reads. */
+/**
+ * Daily `hub_us_equity_mcap` entries → Top-500 universe rows (identity + market cap only), market-cap desc.
+ * Null when too few usable rows — callers treat that as no fallback.
+ */
+export function top500RowsFromUsEquityMcap(
+  entries: Iterable<readonly [string, { name: string; marketCapUsd: number }]>,
+  isLikelyEtf: (name: string) => boolean,
+): TopCompanyUniverseRow[] | null {
+  const rows: TopCompanyUniverseRow[] = [];
+  for (const [rawTicker, { name, marketCapUsd }] of entries) {
+    const ticker = rawTicker.trim().toUpperCase();
+    const label = name?.trim() || ticker;
+    if (!ticker || !(marketCapUsd > 0) || isLikelyEtf(label)) continue;
+    rows.push({
+      ticker,
+      name: label,
+      exchange: null,
+      sector: null,
+      industry: null,
+      marketCapUsd,
+      adjustedClose: null,
+      refund1dP: null,
+      refund5dP: null,
+      refund1mP: null,
+      refundYtdP: null,
+      closes5d: null,
+      earningsShare: null,
+    });
+  }
+  return normalizeTop500SnapshotRows(rows);
+}
+
 export function normalizeTop500SnapshotRows(
   rows: readonly TopCompanyUniverseRow[] | null | undefined,
 ): TopCompanyUniverseRow[] | null {

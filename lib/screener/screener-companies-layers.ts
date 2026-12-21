@@ -7,7 +7,7 @@ import { loadEodhdUsRealtimeQuotes } from "@/lib/market/eodhd-realtime-quotes";
 import type { EodhdRealtimePayload } from "@/lib/market/eodhd-realtime";
 import type { EodhdTopUniverseRow } from "@/lib/market/eodhd-screener";
 import { resolveEquityLogoUrlFromTicker } from "@/lib/screener/resolve-equity-logo-url";
-import { getTop500Universe } from "@/lib/screener/top500-companies";
+import { getTop500Universe, getTop500UniverseTransientFallback } from "@/lib/screener/top500-companies";
 
 /**
  * Screener v2 — Layer A: Top-500 universe order + PE/mcap fields from the same snapshot,
@@ -57,7 +57,9 @@ export async function getScreenerCompaniesStaticLayer(): Promise<ScreenerCompani
   try {
     return await getScreenerCompaniesStaticLayerCached();
   } catch {
-    return { universe: [], identityByTicker: {} };
+    // Primary universe unavailable: serve the daily hub list for this request only (outside the 7d cache).
+    const universe = await getTop500UniverseTransientFallback();
+    return { universe, identityByTicker: buildIdentityByTicker(universe) };
   }
 }
 

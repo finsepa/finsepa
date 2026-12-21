@@ -12,8 +12,8 @@ export type IndexComponentRow = {
 };
 
 /**
- * Stock-style ranges (same mid/long loaders as equities). No live WS/minute path —
- * 1D/5D use prior-session / intraday stock strategies only.
+ * Stock-style ranges (same mid/long loaders as equities). No WS minute path; live US cash
+ * indices use Yahoo 1m for RTH 1D (`index-live-1d`), everything else stock intraday strategies.
  */
 export const INDEX_CHART_RANGES = ["1D", "5D", "1M", "6M", "YTD", "1Y", "5Y", "ALL"] as const;
 export type IndexChartRange = (typeof INDEX_CHART_RANGES)[number];
@@ -33,6 +33,14 @@ export type IndexPageInitialData = {
   components: IndexComponentRow[];
   showComponents: boolean;
   news: StockNewsArticle[];
+  /** RTH only, live US cash indices: last Yahoo print behind `chart` 1D and `performance.price`/`d1`. */
+  live?: {
+    source: "yahoo";
+    price: number;
+    asOfSec: number;
+    sessionYmd: string;
+    priorClose: number | null;
+  };
 };
 
 /** Short code for UI (GSPC.INDX → GSPC, IWM.US → IWM). */

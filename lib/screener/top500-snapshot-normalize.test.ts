@@ -8,6 +8,7 @@ import test from "node:test";
 import {
   filterScreenerTop500ExcludedTickers,
   normalizeTop500SnapshotRows,
+  top500RowsFromUsEquityMcap,
   type TopCompanyUniverseRow,
 } from "./top500-snapshot-normalize";
 
@@ -69,4 +70,30 @@ test("normalizeTop500SnapshotRows re-sorts by market cap descending", () => {
     normalized!.slice(0, 3).map((r) => r.ticker),
     ["AAPL", "MSFT", "LRCX"],
   );
+});
+
+test("top500RowsFromUsEquityMcap builds a market-cap ordered universe and drops ETFs / blanks", () => {
+  const entries: [string, { name: string; marketCapUsd: number }][] = Array.from({ length: 600 }, (_, i) => [
+    `t${i}`,
+    { name: `Company ${i}`, marketCapUsd: 2e9 + i },
+  ]);
+  entries.push(["NVDA", { name: "NVIDIA Corp", marketCapUsd: 5e12 }]);
+  entries.push(["AAPL", { name: "Apple Inc", marketCapUsd: 4e12 }]);
+  entries.push(["SPY", { name: "SPDR S&P 500 ETF Trust", marketCapUsd: 6e12 }]);
+  entries.push(["ZERO", { name: "No Cap", marketCapUsd: 0 }]);
+  const rows = top500RowsFromUsEquityMcap(entries, (name) => /\betf\b/i.test(name));
+  assert.ok(rows);
+  assert.equal(rows!.length, 500);
+  assert.deepEqual(rows!.slice(0, 2).map((r) => r.ticker), ["NVDA", "AAPL"]);
+  assert.ok(!rows!.some((r) => r.ticker === "SPY" || r.ticker === "ZERO"));
+  assert.equal(rows![2].ticker, "T599");
+  assert.equal(rows![0].sector, null);
+});
+
+test("top500RowsFromUsEquityMcap returns null when too few usable rows", () => {
+  const entries: [string, { name: string; marketCapUsd: number }][] = Array.from({ length: 40 }, (_, i) => [
+    `T${i}`,
+    { name: `Company ${i}`, marketCapUsd: 2e9 },
+  ]);
+  assert.equal(top500RowsFromUsEquityMcap(entries, () => false), null);
 });

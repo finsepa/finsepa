@@ -5,7 +5,12 @@ import { unstable_cache } from "next/cache";
 
 import { REVALIDATE_SCREENER_IDENTITY } from "@/lib/data/cache-policy";
 import { withScreenerUsMarketCache } from "@/lib/screener/screener-us-market-cache";
-import { type EodhdTopUniverseRow, fetchEodhdTopByMarketCap } from "@/lib/market/eodhd-screener";
+import {
+  type EodhdTopUniverseRow,
+  fetchEodhdTopByMarketCap,
+  isLikelyEtfScreenerInstrument,
+} from "@/lib/market/eodhd-screener";
+import { readUsEquityMcapMapCached } from "@/lib/market/us-equity-mcap-universe";
 import { readMarketSnapshot } from "@/lib/market/market-snapshot-store";
 import { MARKET_SNAPSHOT_KEY } from "@/lib/market/market-snapshot-keys";
 import { filterUniverseRowsRemovingOtcDuplicates } from "@/lib/market/otc-duplicate-tickers";
@@ -13,6 +18,7 @@ import { filterIssuerLineDuplicatesInUniverse } from "@/lib/screener/universe-is
 import {
   filterScreenerTop500ExcludedTickers,
   normalizeTop500SnapshotRows,
+  top500RowsFromUsEquityMcap,
   type TopCompanyUniverseRow,
 } from "@/lib/screener/top500-snapshot-normalize";
 
@@ -84,14 +90,44 @@ const getTop500UniverseData = unstable_cache(
   { revalidate: REVALIDATE_SCREENER_IDENTITY },
 );
 
-/** Cached across requests; returns up to 500 US equity rows (ETFs/ETNs excluded). Empty (uncached) on provider failure. */
+/** After a degraded snapshot + EODHD build, skip straight to the hub fallback for this long (bounds provider retries). */
+const DEGRADED_RETRY_MS = 15 * 60 * 1000;
+let degradedUntil = 0;
+
+/**
+ * Daily cron `hub_us_equity_mcap` (every US listing ≥ $1.5B, market-cap ordered) when both `top500_market`
+ * and the live screener build are unusable. Identity + market cap only; quotes still come from the live layers.
+ */
+async function loadTop500FromUsEquityMcapHub(): Promise<TopCompanyUniverseRow[]> {
+  const map = await readUsEquityMcapMapCached();
+  if (!map) return [];
+  const rows = top500RowsFromUsEquityMcap(map, (name) => isLikelyEtfScreenerInstrument(name, null, null, {}));
+  if (!rows) return [];
+  const merged = mergeUniversePages([rows]);
+  return merged.length >= MIN_CACHEABLE_TOP500_ROWS ? merged : [];
+}
+
+/**
+ * Cached across requests; returns up to 500 US equity rows (ETFs/ETNs excluded) from the primary sources only.
+ * Empty (uncached) on provider failure — retried at most every {@link DEGRADED_RETRY_MS}.
+ */
 export const getTop500Universe = cache(async (): Promise<TopCompanyUniverseRow[]> => {
+  if (Date.now() < degradedUntil) return [];
   try {
     return await getTop500UniverseData();
   } catch {
+    degradedUntil = Date.now() + DEGRADED_RETRY_MS;
     return [];
   }
 });
+
+/**
+ * Transient Companies fallback while the primary universe is unavailable. Never feed this into a long-lived
+ * cache (sectors / industries / closes are missing) — callers use it per request until the primary recovers.
+ */
+export const getTop500UniverseTransientFallback = cache(
+  (): Promise<TopCompanyUniverseRow[]> => loadTop500FromUsEquityMcapHub().catch(() => []),
+);
 
 /**
  * Screener tables that need fresh 1D/1M/YTD (Gainers/Losers, Sectors, Industries):

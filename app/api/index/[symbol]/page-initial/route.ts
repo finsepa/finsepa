@@ -39,6 +39,7 @@ export async function GET(request: Request, { params }: Ctx) {
         y1: data.performance.y1,
         y5: data.performance.y5,
       },
+      ...(data.live ? { live: data.live } : {}),
       // Omit components / news for this slice — overview header + chart + key stats only.
     },
     {

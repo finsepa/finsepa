@@ -199,9 +199,16 @@ async function fetchEodhdScreenerUncached(args: {
   }
 }
 
-const fetchEodhdScreenerCached = unstable_cache(fetchEodhdScreenerUncached, ["eodhd-screener-v10-exchange-field"], {
-  revalidate: REVALIDATE_STATIC,
-});
+const fetchEodhdScreenerCached = unstable_cache(
+  async (args: Parameters<typeof fetchEodhdScreenerUncached>[0]) => {
+    const rows = await fetchEodhdScreenerUncached(args);
+    // An empty page is a provider failure / filter regression — never pin it for the static window.
+    if (rows.length === 0) throw new Error("[eodhd screener] empty page — not caching");
+    return rows;
+  },
+  ["eodhd-screener-v11-no-empty"],
+  { revalidate: REVALIDATE_STATIC },
+);
 
 export async function fetchEodhdTopByMarketCap(args: {
   limit: number;
@@ -212,7 +219,7 @@ export async function fetchEodhdTopByMarketCap(args: {
     limit: args.limit,
     offset: args.offset,
     exchangeFilter: args.exchangeFilter ?? "us",
-  });
+  }).catch(() => []);
 }
 
 /** CLI / cron: same screener page without Next `unstable_cache`. */
