@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 
 import {
   buildUsCashIndexLive1DPoints,
+  INDEX_DELAYED_1D_MAX_LAG_SEC,
   INDEX_LIVE_1D_MAX_LAG_SEC,
+  indexLive1DMaxLagSec,
   isUsCashIndexLive1DCandidate,
   overlayPerformanceWithLivePrice,
   priorCloseBeforeSession,
@@ -94,6 +96,48 @@ describe("buildUsCashIndexLive1DPoints", () => {
     assert.deepEqual(r, { ok: false, reason: "delayed" });
     const edge = buildUsCashIndexLive1DPoints([{ time: et(9, 57, 20), value: 1 }], now);
     assert.equal(edge.ok, true, `exactly ${INDEX_LIVE_1D_MAX_LAG_SEC}s is still live`);
+    if (edge.ok) assert.equal(edge.delayed, false);
+  });
+
+  it("serves VIX's exchange-delayed prints up to their own time, flagged delayed", () => {
+    const vixNow = at(et(12, 9, 43));
+    const bars = [
+      { time: et(3, 15), value: 17.73 },
+      { time: et(9, 30), value: 17.5 },
+      { time: et(11, 53), value: 17.71 },
+      { time: et(11, 54, 31), value: 17.74 },
+    ];
+    const r = buildUsCashIndexLive1DPoints(bars, vixNow, indexLive1DMaxLagSec("VIX.INDX"));
+    assert.equal(r.ok, true);
+    if (!r.ok) return;
+    assert.equal(r.delayed, true);
+    assert.deepEqual(r.points.map((p) => p.time), [et(9, 30), et(11, 53), et(11, 54)], "RTH only, ends at the last print");
+    assert.equal(r.lastPrintSec, et(11, 54, 31));
+    assert.equal(r.lastValue, 17.74);
+  });
+
+  it("still rejects VIX beyond the delayed-feed limit and keeps 180s for the other indices", () => {
+    assert.equal(indexLive1DMaxLagSec("GSPC.INDX"), INDEX_LIVE_1D_MAX_LAG_SEC);
+    assert.equal(indexLive1DMaxLagSec("vix.indx"), INDEX_DELAYED_1D_MAX_LAG_SEC);
+    const bars = [{ time: et(11, 0), value: 17.6 }];
+    const late = at(et(11, 0) + INDEX_DELAYED_1D_MAX_LAG_SEC + 1);
+    assert.deepEqual(buildUsCashIndexLive1DPoints(bars, late, indexLive1DMaxLagSec("VIX.INDX")), {
+      ok: false,
+      reason: "delayed",
+    });
+    assert.deepEqual(buildUsCashIndexLive1DPoints(bars, at(et(11, 15)), indexLive1DMaxLagSec("GSPC.INDX")), {
+      ok: false,
+      reason: "delayed",
+    });
+  });
+
+  it("never paints a prior-day VIX series as today", () => {
+    const r = buildUsCashIndexLive1DPoints(
+      [{ time: et(16, 14, 0, "2026-12-18"), value: 17.39 }],
+      at(et(9, 40)),
+      indexLive1DMaxLagSec("VIX.INDX"),
+    );
+    assert.deepEqual(r, { ok: false, reason: "no_session_bars" });
   });
 
   it("is inactive outside RTH, on weekends and on holidays (completed-session path owns those)", () => {

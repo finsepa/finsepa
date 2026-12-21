@@ -4,6 +4,7 @@ import { indexDisablesUsSessionFilters } from "@/lib/market/index-page-shared";
 import {
   buildUsCashIndexLive1DPoints,
   INDEX_LIVE_1D_MAX_LAG_SEC,
+  indexLive1DMaxLagSec,
   isUsCashIndexLive1DCandidate,
   usRegularSessionWindow,
 } from "@/lib/market/index-live-1d-shared";
@@ -18,6 +19,8 @@ export type UsCashIndexLive1D = {
   lastPrintSec: number;
   lastValue: number;
   source: "yahoo";
+  /** Exchange-delayed feed (VIX): genuine prints up to `lastPrintSec`, not current. */
+  delayed: boolean;
 };
 
 /** US cash index on the live allowlist and enabled by `YAHOO_LIVE_INDICES` (empty env disables). */
@@ -30,7 +33,8 @@ export function usesUsCashIndexLive1D(symbol: string): boolean {
 
 /**
  * Today's RTH 1D from shared-cache Yahoo 1m bars. `null` outside RTH, when Yahoo is disabled /
- * kill-switched, or when prints are delayed — callers keep their existing fallback chain.
+ * kill-switched, or when prints lag beyond the symbol's limit — callers keep their existing
+ * fallback chain. VIX accepts its usual exchange delay and is returned with `delayed: true`.
  */
 export async function loadUsCashIndexLive1D(
   symbol: string,
@@ -40,7 +44,8 @@ export async function loadUsCashIndexLive1D(
   if (!usesUsCashIndexLive1D(sym)) return null;
   if (getUsEquityMarketSession(now) !== "regular") return null;
 
-  const built = buildUsCashIndexLive1DPoints(await getLiveEquity1dBars(sym), now);
+  const maxLagSec = indexLive1DMaxLagSec(sym);
+  const built = buildUsCashIndexLive1DPoints(await getLiveEquity1dBars(sym), now, maxLagSec);
   if (built.ok) {
     return {
       points: built.points,
@@ -48,6 +53,7 @@ export async function loadUsCashIndexLive1D(
       lastPrintSec: built.lastPrintSec,
       lastValue: built.lastValue,
       source: "yahoo",
+      delayed: built.delayed,
     };
   }
   if (built.reason !== "no_session_bars") return null;
@@ -58,12 +64,13 @@ export async function loadUsCashIndexLive1D(
   const { sessionYmd, openSec, endSec } = usRegularSessionWindow(now);
   const nowSec = Math.floor(now.getTime() / 1000);
   const t = Math.floor(tip.quotedAtSec);
-  if (t < openSec || t > endSec || nowSec - t > INDEX_LIVE_1D_MAX_LAG_SEC) return null;
+  if (t < openSec || t > endSec || nowSec - t > maxLagSec) return null;
   return {
     points: [{ time: t - (t % 60), value: tip.price, sessionDate: sessionYmd }],
     sessionYmd,
     lastPrintSec: t,
     lastValue: tip.price,
     source: "yahoo",
+    delayed: nowSec - t > INDEX_LIVE_1D_MAX_LAG_SEC,
   };
 }

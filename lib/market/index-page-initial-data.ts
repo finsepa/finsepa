@@ -159,6 +159,7 @@ async function overlayIndexPageLive1D(data: IndexPageInitialData, now: Date): Pr
       asOfSec: live.lastPrintSec,
       sessionYmd: live.sessionYmd,
       priorClose,
+      ...(live.delayed ? { delayed: true as const } : {}),
     },
   };
 }

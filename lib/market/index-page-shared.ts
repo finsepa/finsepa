@@ -40,6 +40,8 @@ export type IndexPageInitialData = {
     asOfSec: number;
     sessionYmd: string;
     priorClose: number | null;
+    /** Exchange-delayed feed (VIX): `price`/chart are genuine prints as of `asOfSec`, not current. */
+    delayed?: true;
   };
 };
 
