@@ -107,3 +107,18 @@ test("year-boundary holiday coverage does not go empty", () => {
     assert.ok(usEquityExchangeEarlyCloseYmdsForYear(year).length >= 1);
   }
 });
+
+test("NYSE stays open on Dec 31 when New Year's Day is a Saturday; Juneteenth starts in 2022", () => {
+  assert.equal(isUsEquityExchangeHolidayYmd("2021-12-31"), false);
+  assert.equal(isUsEquityExchangeHolidayYmd("2027-12-31"), false);
+  assert.equal(isUsEquityExchangeHolidayYmd("2021-06-18"), false);
+  assert.equal(isUsEquityExchangeHolidayYmd("2022-06-20"), true);
+  assert.equal(isUsEquityExchangeHolidayYmd("2023-01-02"), true);
+});
+
+test("national days of mourning close the exchange (Bush 2018-12-05, Carter 2025-01-09)", () => {
+  assert.equal(isUsEquityExchangeHolidayYmd("2018-12-05"), true);
+  assert.equal(isUsEquityExchangeHolidayYmd("2025-01-09"), true);
+  assert.equal(isUsEquityExchangeHolidayYmd("2018-12-04"), false);
+  assert.equal(isUsEquityExchangeHolidayYmd("2025-01-10"), false);
+});

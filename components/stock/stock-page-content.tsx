@@ -150,6 +150,11 @@ const StockTargetPriceTab = dynamic(
   },
 );
 
+const StockRatingTab = dynamic(
+  () => import("./rating/stock-rating-tab").then((m) => m.StockRatingTab),
+  { ssr: false, loading: () => <div className="h-[600px] w-full animate-pulse rounded-2xl bg-surface-muted" /> },
+);
+
 const StockPeersTab = dynamic(
   () => import("./stock-peers-tab").then((m) => m.StockPeersTab),
   {
@@ -227,6 +232,7 @@ const OFFSCREEN_PRICE_CHART =
 function initialTabsMounted(tab: StockDetailTabId): Record<StockDetailTabId, boolean> {
   return {
     overview: tab === "overview",
+    rating: tab === "rating",
     financials: tab === "financials",
     earnings: tab === "earnings",
     multicharts: tab === "multicharts",
@@ -311,6 +317,12 @@ export function StockPageContent({
   const [tabsMounted, setTabsMounted] = useState<Record<StockDetailTabId, boolean>>(() =>
     initialTabsMounted(initialActiveTab),
   );
+
+  const ratingFocusDate = useMemo(() => {
+    if (clientQuery === null) return null;
+    const raw = new URLSearchParams(clientQuery).get("ratingDate");
+    return raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
+  }, [clientQuery]);
 
   const onSearchParamsChange = useCallback((params: ReadonlyURLSearchParams) => {
     setClientQuery(params.toString());
@@ -1699,6 +1711,17 @@ export function StockPageContent({
             {overviewBelowFold ??
               (isEtf ? null : <StockOverviewBelowFoldSkeleton isEtf={false} />)}
           </StockOverviewMetricActionsProvider>
+        </div>
+      ) : null}
+
+      {tabsMounted.rating && !isEtf ? (
+        <div
+          role="tabpanel"
+          id="stock-tab-rating"
+          aria-hidden={displayTab !== "rating"}
+          className={displayTab === "rating" ? "block" : "hidden"}
+        >
+          <StockRatingTab ticker={ticker} isActive={displayTab === "rating"} focusDate={ratingFocusDate} />
         </div>
       ) : null}
 

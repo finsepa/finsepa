@@ -115,6 +115,14 @@
     {
       "path": "/api/cron/earnings-ir-vault?mode=pull",
       "schedule": "1 21 * * 1-5"
+    },
+    {
+      "path": "/api/cron/finsepa-rating-refresh",
+      "schedule": "25 * * * *"
+    },
+    {
+      "path": "/api/cron/finsepa-rating-preview",
+      "schedule": "45 * * * *"
     }
   ]
 }

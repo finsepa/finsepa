@@ -82,24 +82,28 @@ function addDaysYmd(ymdStr: string, deltaDays: number): string {
   return ymd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
 }
 
+/** One-off full-day NYSE/Nasdaq closures (national days of mourning, ICE-confirmed). */
+export const US_EQUITY_SPECIAL_CLOSURES: readonly string[] = [
+  "2018-12-05", // President George H. W. Bush
+  "2025-01-09", // President Jimmy Carter
+];
+
 /** Full-day US equity exchange holidays for a calendar year (YYYY-MM-DD, America/New_York dates). */
 export function usEquityExchangeHolidayYmdsForYear(year: number): readonly string[] {
   const set = new Set<string>();
-  set.add(observedFixedYmd(year, 1, 1));
+  // NYSE Rule 7.2: a Saturday holiday closes the prior Friday, except New Year's Day (Dec 31 ends
+  // the accounting year and stays open, e.g. 2021-12-31).
+  if (weekdayUtcNoon(year, 1, 1) !== 6) set.add(observedFixedYmd(year, 1, 1));
   set.add(nthWeekdayYmd(year, 1, 1, 3)); // MLK — Monday
   set.add(nthWeekdayYmd(year, 2, 1, 3)); // Presidents — Monday
   set.add(addDaysYmd(easterSundayYmd(year), -2)); // Good Friday
   set.add(lastWeekdayYmd(year, 5, 1)); // Memorial — Monday
-  if (year >= 2021) set.add(observedFixedYmd(year, 6, 19)); // Juneteenth
+  if (year >= 2022) set.add(observedFixedYmd(year, 6, 19)); // Juneteenth (NYSE from 2022)
   set.add(observedFixedYmd(year, 7, 4));
   set.add(nthWeekdayYmd(year, 9, 1, 1)); // Labor Day
   set.add(nthWeekdayYmd(year, 11, 4, 4)); // Thanksgiving — Thursday
   set.add(observedFixedYmd(year, 12, 25));
-
-  // New Year's observed on prior Dec 31 when Jan 1 is Saturday.
-  if (weekdayUtcNoon(year + 1, 1, 1) === 6) {
-    set.add(ymd(year, 12, 31));
-  }
+  for (const d of US_EQUITY_SPECIAL_CLOSURES) if (d.startsWith(`${year}-`)) set.add(d);
 
   return [...set].sort();
 }

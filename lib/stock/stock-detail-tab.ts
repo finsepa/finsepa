@@ -2,6 +2,7 @@
 
 export type StockDetailTabId =
   | "overview"
+  | "rating"
   | "financials"
   | "earnings"
   | "multicharts"
@@ -17,6 +18,7 @@ export type StockDetailTabId =
 export function parseStockDetailTabQuery(raw: string | null | undefined): StockDetailTabId | null {
   if (
     raw === "overview" ||
+    raw === "rating" ||
     raw === "financials" ||
     raw === "earnings" ||
     raw === "multicharts" ||
