@@ -1719,7 +1719,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-rating"
           aria-hidden={displayTab !== "rating"}
-          className={displayTab === "rating" ? "block" : "hidden"}
+          className={displayTab === "rating" ? "block !mt-5" : "hidden"}
         >
           <StockRatingTab ticker={ticker} isActive={displayTab === "rating"} focusDate={ratingFocusDate} />
         </div>
@@ -1730,7 +1730,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-financials"
           aria-hidden={displayTab !== "financials"}
-          className={displayTab === "financials" ? "block" : "hidden"}
+          className={displayTab === "financials" ? "block !mt-5" : "hidden"}
         >
           <StockFinancialsTab
             ticker={ticker}
@@ -1750,7 +1750,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-earnings"
           aria-hidden={displayTab !== "earnings"}
-          className={displayTab === "earnings" ? "block" : "hidden"}
+          className={displayTab === "earnings" ? "block !mt-5" : "hidden"}
         >
           {earningsPanel ?? (
             <StockEarningsTab
@@ -1770,7 +1770,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-multicharts"
           aria-hidden={displayTab !== "multicharts"}
-          className={displayTab === "multicharts" ? "block" : "hidden"}
+          className={displayTab === "multicharts" ? "block !mt-5" : "hidden"}
         >
           <StockMultichartsTab
             ticker={ticker}
@@ -1789,7 +1789,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-target-price"
           aria-hidden={displayTab !== "target-price"}
-          className={displayTab === "target-price" ? "block" : "hidden"}
+          className={displayTab === "target-price" ? "block !mt-5" : "hidden"}
         >
           <div className="w-full min-w-0">
             <StockTargetPriceTab
@@ -1805,7 +1805,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-insiders"
           aria-hidden={displayTab !== "insiders"}
-          className={displayTab === "insiders" ? "block" : "hidden"}
+          className={displayTab === "insiders" ? "block !mt-5" : "hidden"}
         >
           <StockInsidersTab ticker={ticker} />
         </div>
@@ -1816,7 +1816,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-superinvestors"
           aria-hidden={displayTab !== "superinvestors"}
-          className={displayTab === "superinvestors" ? "block" : "hidden"}
+          className={displayTab === "superinvestors" ? "block !mt-5" : "hidden"}
         >
           <StockSuperinvestorsTab ticker={ticker} />
         </div>
@@ -1827,7 +1827,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-peers"
           aria-hidden={displayTab !== "peers"}
-          className={displayTab === "peers" ? "block" : "hidden"}
+          className={displayTab === "peers" ? "block !mt-5" : "hidden"}
         >
           <StockPeersTab
             ticker={ticker}
@@ -1842,7 +1842,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-holdings"
           aria-hidden={displayTab !== "holdings"}
-          className={displayTab === "holdings" ? "block" : "hidden"}
+          className={displayTab === "holdings" ? "block !mt-5" : "hidden"}
         >
           <AssetPortfolioHoldingsTab
             assetKind="stock"
@@ -1857,7 +1857,7 @@ export function StockPageContent({
           role="tabpanel"
           id="stock-tab-profile"
           aria-hidden={displayTab !== "profile"}
-          className={displayTab === "profile" ? "block" : "hidden"}
+          className={displayTab === "profile" ? "block !mt-5" : "hidden"}
         >
           <StockProfileTab
             ticker={ticker}

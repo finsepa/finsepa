@@ -10,6 +10,10 @@ type PreferencesResponse = {
   reportsEnabled?: boolean;
   marketHighLowEnabled?: boolean;
   priceAlertsEnabled?: boolean;
+  ratingBuySignalsEnabled?: boolean;
+  ratingChangesEnabled?: boolean;
+  ratingOpportunitiesEnabled?: boolean;
+  ratingFundamentalsEnabled?: boolean;
   error?: string;
 };
 
@@ -21,6 +25,10 @@ export function useNotificationPreferences(options?: { enabled?: boolean }) {
   const [reportsEnabled, setReportsEnabled] = useState(true);
   const [marketHighLowEnabled, setMarketHighLowEnabled] = useState(true);
   const [priceAlertsEnabled, setPriceAlertsEnabled] = useState(true);
+  const [ratingBuySignalsEnabled, setRatingBuySignalsEnabled] = useState(true);
+  const [ratingChangesEnabled, setRatingChangesEnabled] = useState(true);
+  const [ratingOpportunitiesEnabled, setRatingOpportunitiesEnabled] = useState(true);
+  const [ratingFundamentalsEnabled, setRatingFundamentalsEnabled] = useState(true);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -48,6 +56,18 @@ export function useNotificationPreferences(options?: { enabled?: boolean }) {
         }
         if (typeof json.priceAlertsEnabled === "boolean") {
           setPriceAlertsEnabled(json.priceAlertsEnabled);
+        }
+        if (typeof json.ratingBuySignalsEnabled === "boolean") {
+          setRatingBuySignalsEnabled(json.ratingBuySignalsEnabled);
+        }
+        if (typeof json.ratingChangesEnabled === "boolean") {
+          setRatingChangesEnabled(json.ratingChangesEnabled);
+        }
+        if (typeof json.ratingOpportunitiesEnabled === "boolean") {
+          setRatingOpportunitiesEnabled(json.ratingOpportunitiesEnabled);
+        }
+        if (typeof json.ratingFundamentalsEnabled === "boolean") {
+          setRatingFundamentalsEnabled(json.ratingFundamentalsEnabled);
         }
       }
     } catch {
@@ -181,6 +201,66 @@ export function useNotificationPreferences(options?: { enabled?: boolean }) {
     [priceAlertsEnabled, patchPreference],
   );
 
+  const setRatingBuySignals = useCallback(
+    async (next: boolean) => {
+      const prev = ratingBuySignalsEnabled;
+      await patchPreference(
+        { ratingBuySignalsEnabled: next },
+        () => setRatingBuySignalsEnabled(next),
+        () => setRatingBuySignalsEnabled(prev),
+        "Buy & Strong Buy alerts turned on.",
+        "Buy & Strong Buy alerts turned off.",
+        next,
+      );
+    },
+    [ratingBuySignalsEnabled, patchPreference],
+  );
+
+  const setRatingChanges = useCallback(
+    async (next: boolean) => {
+      const prev = ratingChangesEnabled;
+      await patchPreference(
+        { ratingChangesEnabled: next },
+        () => setRatingChangesEnabled(next),
+        () => setRatingChangesEnabled(prev),
+        "Rating change alerts turned on.",
+        "Rating change alerts turned off.",
+        next,
+      );
+    },
+    [ratingChangesEnabled, patchPreference],
+  );
+
+  const setRatingOpportunities = useCallback(
+    async (next: boolean) => {
+      const prev = ratingOpportunitiesEnabled;
+      await patchPreference(
+        { ratingOpportunitiesEnabled: next },
+        () => setRatingOpportunitiesEnabled(next),
+        () => setRatingOpportunitiesEnabled(prev),
+        "Opportunity alerts turned on.",
+        "Opportunity alerts turned off.",
+        next,
+      );
+    },
+    [ratingOpportunitiesEnabled, patchPreference],
+  );
+
+  const setRatingFundamentals = useCallback(
+    async (next: boolean) => {
+      const prev = ratingFundamentalsEnabled;
+      await patchPreference(
+        { ratingFundamentalsEnabled: next },
+        () => setRatingFundamentalsEnabled(next),
+        () => setRatingFundamentalsEnabled(prev),
+        "Weaker fundamentals alerts turned on.",
+        "Weaker fundamentals alerts turned off.",
+        next,
+      );
+    },
+    [ratingFundamentalsEnabled, patchPreference],
+  );
+
   useEffect(() => {
     if (!enabled) return;
     void refresh();
@@ -193,6 +273,10 @@ export function useNotificationPreferences(options?: { enabled?: boolean }) {
     reportsEnabled,
     marketHighLowEnabled,
     priceAlertsEnabled,
+    ratingBuySignalsEnabled,
+    ratingChangesEnabled,
+    ratingOpportunitiesEnabled,
+    ratingFundamentalsEnabled,
     loading,
     saving,
     refresh,
@@ -202,5 +286,9 @@ export function useNotificationPreferences(options?: { enabled?: boolean }) {
     setReports,
     setMarketHighLow,
     setPriceAlerts,
+    setRatingBuySignals,
+    setRatingChanges,
+    setRatingOpportunities,
+    setRatingFundamentals,
   };
 }

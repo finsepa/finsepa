@@ -160,7 +160,7 @@ test("Preview dry run: validated non-opportunity events only, distinct keys, gat
   const p = previewPayload();
   const [e] = previewDryRunEvents(p);
   assert.ok(e);
-  assert.equal(e.kind, "zone_changed");
+  assert.equal(e.kind, "buy_signal");
   assert.equal(e.channel, PREVIEW_DRY_RUN_CHANNEL);
   assert.equal(e.dryRun, true);
   assert.match(e.eventKey, /^preview-dry-run:AFRM:2026-12-02$/);

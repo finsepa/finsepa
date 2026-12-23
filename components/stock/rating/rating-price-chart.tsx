@@ -31,7 +31,8 @@ export const RATING_CATEGORY_LABEL: Record<RatingChartCategory, string> = {
 const UNRATED = "#A1A1AA";
 const OPPORTUNITY_FILL = "rgba(54, 74, 255, 0.12)";
 const EXCEPTIONAL = "#2CD86F";
-const PAD = { top: 12, right: 56, bottom: 26, left: 8 };
+const BASELINE_DASH_COLOR = "rgba(113, 113, 122, 0.58)";
+const PAD = { top: 12, right: 64, bottom: 26, left: 8 };
 
 function fmtDate(ymd: string, style: "short" | "long" = "long"): string {
   const d = new Date(`${ymd}T00:00:00Z`);
@@ -203,10 +204,14 @@ export function RatingPriceChart({
     [geo],
   );
 
-  const providerX =
-    payload.currentFromIndex != null && payload.currentFromIndex >= geo.start && payload.currentFromIndex < geo.end
-      ? geo.x(payload.currentFromIndex)
-      : null;
+  const openPrice = geo.count > 0 ? series.c[geo.start]! : null;
+  const openY = openPrice != null ? geo.y(openPrice) : null;
+  const lastIdx = geo.count > 0 ? geo.end - 1 : null;
+  const lastPrice = lastIdx != null ? series.c[lastIdx]! : null;
+  const lastY = lastPrice != null ? geo.y(lastPrice) : null;
+  const lastColor = lastIdx != null ? (ratingZoneFor(series[key][lastIdx])?.color ?? UNRATED) : UNRATED;
+  const fmtAxisPrice = (v: number) =>
+    v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const hi = hover;
   const tip = useMemo(() => {
@@ -216,7 +221,6 @@ export function RatingPriceChart({
       d,
       close: series.c[hi]!,
       score: series.s[hi],
-      raw: series.r[hi],
       cat: category === "classic" ? null : series[key][hi],
       opp: series.o[hi] === 1,
       exc: series.x[hi] === 1,
@@ -234,7 +238,7 @@ export function RatingPriceChart({
   return (
     <div
       ref={wrapRef}
-      className="relative w-full select-none"
+      className="relative w-full select-none bg-[var(--fs-chart-plot-bg)]"
       style={{ height, touchAction: "pan-y" }}
       onPointerMove={(e) => {
         if (pinned && e.pointerType !== "mouse") return;
@@ -250,29 +254,35 @@ export function RatingPriceChart({
       role="img"
       aria-label={`${payload.ticker} price colored by ${RATING_CATEGORY_LABEL[category]} rating`}
     >
+      <div className="pointer-events-none absolute inset-0 z-0 chart-plot-dots" aria-hidden />
       {width > 0 ? (
-        <svg width={width} height={height} className="block overflow-visible">
+        <svg width={width} height={height} className="relative z-10 block overflow-visible">
           {bands.map((b, k) => (
             <rect key={k} x={b.x0} y={PAD.top} width={Math.max(2, b.x1 - b.x0)} height={geo.plotH} fill={OPPORTUNITY_FILL} />
           ))}
+          {openY != null ? (
+            <line
+              x1={PAD.left}
+              x2={PAD.left + geo.plotW}
+              y1={openY}
+              y2={openY}
+              stroke={BASELINE_DASH_COLOR}
+              strokeDasharray="5.5 5.5"
+              strokeWidth={1}
+            />
+          ) : null}
           {yTicks.map((v) => (
-            <g key={v}>
-              <line x1={PAD.left} x2={PAD.left + geo.plotW} y1={geo.y(v)} y2={geo.y(v)} stroke="var(--fs-stroke)" strokeDasharray="2 4" />
-              <text x={width - PAD.right + 8} y={geo.y(v) + 4} className="fill-fg-muted text-[11px] tabular-nums">
-                {v === 0 ? "0" : v >= 1000 ? v.toLocaleString("en-US", { maximumFractionDigits: 0 }) : v.toFixed(v < 10 ? 2 : 0)}
-              </text>
-            </g>
-          ))}
-          {xTicks.map((i) => (
-            <text key={i} x={geo.x(i)} y={height - 6} textAnchor="middle" className="fill-fg-muted text-[11px]">
-              {fmtDate(series.d[i]!, "short")}
+            <text key={v} x={width - PAD.right + 8} y={geo.y(v) + 4} className="fill-fg-muted text-[11px] tabular-nums">
+              {fmtAxisPrice(v)}
             </text>
           ))}
-          {providerX != null ? (
-            <g>
-              <line x1={providerX} x2={providerX} y1={PAD.top} y2={PAD.top + geo.plotH} stroke="var(--fs-fg-muted)" strokeDasharray="3 3" opacity={0.6} />
-            </g>
-          ) : null}
+          {hi == null
+            ? xTicks.map((i) => (
+                <text key={i} x={geo.x(i)} y={height - 6} textAnchor="middle" className="fill-fg-muted text-[11px]">
+                  {fmtDate(series.d[i]!, "short")}
+                </text>
+              ))
+            : null}
           {segments.map((s, k) => (
             <path key={k} d={s.d} fill="none" stroke={s.color} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" />
           ))}
@@ -291,13 +301,22 @@ export function RatingPriceChart({
           ))}
           {hi != null ? (
             <g>
-              <line x1={geo.x(hi)} x2={geo.x(hi)} y1={PAD.top} y2={PAD.top + geo.plotH} stroke="var(--fs-fg-muted)" strokeWidth={1} opacity={0.5} />
+              <line
+                x1={geo.x(hi)}
+                x2={geo.x(hi)}
+                y1={PAD.top}
+                y2={PAD.top + geo.plotH}
+                stroke="var(--fs-fg-muted)"
+                strokeWidth={1}
+                strokeDasharray="3 3"
+                opacity={0.55}
+              />
               <circle
                 cx={geo.x(hi)}
                 cy={geo.y(series.c[hi]!)}
-                r={4.5}
-                fill={ratingZoneFor(series[key][hi])?.color ?? UNRATED}
-                stroke="var(--fs-chart-plot-bg)"
+                r={5}
+                fill="var(--fs-chart-plot-bg)"
+                stroke={ratingZoneFor(series[key][hi])?.color ?? UNRATED}
                 strokeWidth={2}
               />
             </g>
@@ -305,42 +324,81 @@ export function RatingPriceChart({
         </svg>
       ) : null}
 
-      {tip ? (
+      {width > 0 && hi != null ? (
+        <div
+          className="pointer-events-none absolute z-[12] bg-[color-mix(in_srgb,var(--fs-chart-plot-bg)_55%,transparent)]"
+          style={{ left: geo.x(hi), right: PAD.right, top: PAD.top, height: geo.plotH }}
+          aria-hidden
+        />
+      ) : null}
+
+      {width > 0 && tip && hi != null ? (
+        <span
+          className="pointer-events-none absolute z-20 -translate-x-1/2 whitespace-nowrap bg-[var(--fs-chart-plot-bg)] px-1.5 text-[11px] font-medium text-fg"
+          style={{
+            left: Math.min(Math.max(44, geo.x(hi)), width - PAD.right - 44),
+            bottom: 4,
+          }}
+        >
+          {fmtDate(tip.d)}
+        </span>
+      ) : null}
+
+      {width > 0 && openPrice != null && openY != null ? (
+        <span
+          className="pointer-events-none absolute z-10 inline-block rounded-[6px] bg-stroke px-1.5 py-0.5 text-[11px] font-medium leading-4 tabular-nums text-fg"
+          style={{ left: PAD.left, top: Math.max(2, openY - 24) }}
+        >
+          {fmtPrice(openPrice)}
+        </span>
+      ) : null}
+
+      {width > 0 && lastPrice != null && lastY != null ? (
+        <span
+          className="pointer-events-none absolute z-10 inline-block rounded-[4px] px-1.5 py-0.5 text-[11px] font-semibold leading-4 tabular-nums text-[#09090B]"
+          style={{ left: width - PAD.right + 4, top: Math.max(2, Math.min(height - PAD.bottom - 20, lastY - 10)), backgroundColor: lastColor }}
+        >
+          {fmtAxisPrice(lastPrice)}
+        </span>
+      ) : null}
+
+      {tip && hi != null ? (
         <div
           className={cn(
-            "pointer-events-none absolute top-2 z-10 rounded-xl border border-stroke bg-surface p-3 text-[12px] leading-[18px] text-fg shadow-card",
+            "pointer-events-none absolute z-20 rounded-xl border border-stroke bg-surface p-3 text-[12px] leading-[18px] text-fg shadow-card",
           )}
           style={{
             width: tipW,
-            maxHeight: height - 16,
-            overflow: "hidden",
-            left: Math.min(Math.max(8, tipOnLeft ? tipLeft - 12 - tipW : tipLeft + 12), Math.max(8, width - tipW - 8)),
+            left: Math.min(Math.max(8, tipOnLeft ? tipLeft - 14 - tipW : tipLeft + 14), Math.max(8, width - tipW - 8)),
+            top: Math.min(Math.max(8, geo.y(tip.close) - 64), Math.max(8, height - PAD.bottom - 160)),
           }}
           data-testid="rating-chart-tooltip"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold">{fmtDate(tip.d)}</span>
-            <span className="tabular-nums text-fg-muted">{fmtPrice(tip.close)}</span>
-          </div>
-          {tip.score != null ? (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <ZoneChip score={tip.score} />
-              {tip.raw != null && tip.raw !== tip.score ? (
-                <span className="text-fg-muted">Unconfirmed {tip.raw}</span>
-              ) : null}
-              {tip.cat != null ? (
-                <span className="text-fg-muted">
-                  · {RATING_CATEGORY_LABEL[category]} {tip.cat}
-                </span>
+          <div className="flex items-center gap-3">
+            <MiniScoreGauge score={category === "classic" ? tip.score : (tip.cat ?? tip.score)} />
+            <div className="min-w-0 flex-1">
+              {tip.score != null ? (
+                <div
+                  className="text-[15px] font-semibold leading-5"
+                  style={{ color: ratingZoneFor(category === "classic" ? tip.score : (tip.cat ?? tip.score))?.color }}
+                >
+                  {ratingZoneFor(category === "classic" ? tip.score : (tip.cat ?? tip.score))?.label ?? "Not rated"}
+                </div>
+              ) : tip.priceOnly ? (
+                <div className="text-[14px] font-semibold leading-5 text-fg-muted" data-testid="rating-tooltip-price-only">
+                  Before rating history
+                </div>
+              ) : (
+                <div className="text-[14px] font-semibold leading-5 text-fg-muted">Not rated</div>
+              )}
+              <div className="mt-0.5 text-[14px] font-medium leading-5 tabular-nums text-fg">{fmtPrice(tip.close)}</div>
+              {tip.score != null && tip.cat != null ? (
+                <div className="mt-0.5 text-[11px] text-fg-muted">
+                  {RATING_CATEGORY_LABEL[category]} {tip.cat}
+                </div>
               ) : null}
             </div>
-          ) : tip.priceOnly ? (
-            <p className="mt-1.5 text-fg-muted" data-testid="rating-tooltip-price-only">
-              Not rated: before Finsepa Rating history. Adjusted close only.
-            </p>
-          ) : (
-            <p className="mt-1.5 text-fg-muted">Not rated on this date (fundamentals snapshot unavailable or older than 35 days).</p>
-          )}
+          </div>
           {tip.opp || tip.exc || tip.oppUnavailable ? (
             <div className="mt-1.5 flex gap-1.5">
               {tip.exc ? <Tag className="bg-[#2CD86F]/15 text-[#1F8F4A] dark:text-[#2CD86F]">Exceptional</Tag> : null}
@@ -352,11 +410,9 @@ export function RatingPriceChart({
           ) : null}
           {tip.insight ? (
             <div className="mt-2 border-t border-stroke pt-2">
-              <p className={cn("text-fg-muted", height < 320 ? "line-clamp-2" : "line-clamp-4")}>
-                {tooltipNarrative(tip.insight, tip.d)}
-              </p>
+              <p className="text-fg-muted">{highlightNumbers(tooltipNarrative(tip.insight, tip.d))}</p>
               {tip.insight.market ? <p className="mt-1 text-fg">{tip.insight.market}</p> : null}
-              <p className="mt-1 text-[11px] text-fg-muted">
+              <p className="mt-2 border-t border-stroke pt-2 text-[11px] text-fg-muted">
                 Insight from {fmtDate(tip.insight.from)} · {tip.insight.reasonText}
               </p>
             </div>
@@ -366,6 +422,85 @@ export function RatingPriceChart({
       ) : null}
     </div>
   );
+}
+
+const MINI_GAUGE = { r: 20, stroke: 3.6, sweep: 240, segments: 5, gapDeg: 10, cx: 26, cy: 26, w: 52, h: 44 };
+
+function miniGaugeArc(a0Deg: number, a1Deg: number): string {
+  const rad = (deg: number) => ((deg - 90) * Math.PI) / 180;
+  const pt = (deg: number) => [
+    MINI_GAUGE.cx + MINI_GAUGE.r * Math.cos(rad(deg)),
+    MINI_GAUGE.cy + MINI_GAUGE.r * Math.sin(rad(deg)),
+  ];
+  const [x0, y0] = pt(a0Deg);
+  const [x1, y1] = pt(a1Deg);
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${MINI_GAUGE.r} ${MINI_GAUGE.r} 0 ${a1Deg - a0Deg > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+function MiniScoreGauge({ score }: { score: number | null }) {
+  const zone = ratingZoneFor(score);
+  const color = zone?.color ?? null;
+  const start = -MINI_GAUGE.sweep / 2;
+  const seg = MINI_GAUGE.sweep / MINI_GAUGE.segments;
+  const fillTo = start + (Math.max(0, Math.min(100, score ?? 0)) / 100) * MINI_GAUGE.sweep;
+  return (
+    <svg
+      width={MINI_GAUGE.w}
+      height={MINI_GAUGE.h}
+      viewBox={`0 0 ${MINI_GAUGE.w} ${MINI_GAUGE.h}`}
+      style={{ flex: "none", display: "block" }}
+      aria-hidden
+    >
+      {Array.from({ length: MINI_GAUGE.segments }, (_, i) => {
+        const a0 = start + i * seg + MINI_GAUGE.gapDeg / 2;
+        const a1 = start + (i + 1) * seg - MINI_GAUGE.gapDeg / 2;
+        const f1 = Math.min(a1, fillTo);
+        return (
+          <g key={i}>
+            <path d={miniGaugeArc(a0, a1)} fill="none" stroke="var(--fs-fg)" strokeOpacity={0.12} strokeWidth={MINI_GAUGE.stroke} strokeLinecap="round" />
+            {color && score != null && f1 > a0 ? (
+              <path d={miniGaugeArc(a0, f1)} fill="none" stroke={color} strokeWidth={MINI_GAUGE.stroke} strokeLinecap="round" />
+            ) : null}
+          </g>
+        );
+      })}
+      <text
+        x={MINI_GAUGE.cx}
+        y={MINI_GAUGE.cy + 5}
+        textAnchor="middle"
+        className="text-[15px] font-semibold tabular-nums"
+        fill={color ?? "var(--fs-fg-muted)"}
+      >
+        {score ?? "—"}
+      </text>
+    </svg>
+  );
+}
+
+function stripScoreParens(text: string): string {
+  return text.replace(
+    /\b(Business|Growth|Financial Health|Valuation|Technicals|Strong sell|Sell|Hold|Buy|Strong buy|Poor|Weak|Fair|Strong|Excellent)\s*\((\d+)\)/g,
+    "$1 $2",
+  );
+}
+
+function highlightNumbers(text: string): React.ReactNode {
+  const clean = stripScoreParens(text);
+  const parts: React.ReactNode[] = [];
+  const re = /[+-]?\d+(?:\.\d+)?[%×]?/g;
+  let last = 0;
+  for (const m of clean.matchAll(re)) {
+    const pos = m.index!;
+    if (pos > last) parts.push(clean.slice(last, pos));
+    parts.push(
+      <span key={pos} className="font-medium tabular-nums text-fg">
+        {m[0]}
+      </span>,
+    );
+    last = pos + m[0].length;
+  }
+  if (last < clean.length) parts.push(clean.slice(last));
+  return parts;
 }
 
 function Tag({ children, className }: { children: React.ReactNode; className?: string }) {

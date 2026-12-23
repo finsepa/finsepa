@@ -2,37 +2,21 @@ import { NextResponse } from "next/server";
 
 import { getSubscriptionGateContext } from "@/lib/account/subscription-gate";
 import {
+  ALL_PREFERENCE_FIELDS,
+  parsePreferencesPatch,
+  preferencesPatchDenial,
+  preferencesResponse,
+  type PreferencesGate,
+} from "@/lib/notifications/notification-preferences-api";
+import {
   getNotificationPreferences,
   updateNotificationPreferences,
-  type NotificationPreferences,
 } from "@/lib/notifications/notification-preferences-store";
 import { requireAuthUserFromRequest, AuthRequiredError } from "@/lib/watchlist/api-auth";
 import { getSupabaseClientForRequest } from "@/lib/supabase/request-client";
 
-/** Activity alerts (Pro). Market alerts are free and never gated. */
-const PRO_FIELDS = [
-  "earningsResultsEnabled",
-  "superinvestorActivityEnabled",
-  "slidesEnabled",
-  "reportsEnabled",
-] as const satisfies readonly (keyof NotificationPreferences)[];
-
-const FREE_FIELDS = [
-  "marketHighLowEnabled",
-  "priceAlertsEnabled",
-] as const satisfies readonly (keyof NotificationPreferences)[];
-
-function jsonPreferences(preferences: NotificationPreferences, canUseActivityAlerts: boolean) {
-  return {
-    earningsResultsEnabled: canUseActivityAlerts && preferences.earningsResultsEnabled,
-    superinvestorActivityEnabled:
-      canUseActivityAlerts && preferences.superinvestorActivityEnabled,
-    slidesEnabled: canUseActivityAlerts && preferences.slidesEnabled,
-    reportsEnabled: canUseActivityAlerts && preferences.reportsEnabled,
-    marketHighLowEnabled: preferences.marketHighLowEnabled,
-    priceAlertsEnabled: preferences.priceAlertsEnabled,
-    canUseActivityAlerts,
-  };
+function preferencesGate(gate: { canUseActivityAlerts: boolean; isPro: boolean }): PreferencesGate {
+  return { canUseActivityAlerts: gate.canUseActivityAlerts, canUseRatingAlerts: gate.isPro };
 }
 
 export async function GET(request: Request) {
@@ -43,7 +27,7 @@ export async function GET(request: Request) {
       getNotificationPreferences(supabase, user.id),
       getSubscriptionGateContext(supabase, user.id),
     ]);
-    return NextResponse.json(jsonPreferences(preferences, gate.canUseActivityAlerts));
+    return NextResponse.json(preferencesResponse(preferences, preferencesGate(gate)));
   } catch (e) {
     if (e instanceof AuthRequiredError) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -57,33 +41,20 @@ export async function PATCH(request: Request) {
   try {
     const user = await requireAuthUserFromRequest(request);
     const supabase = await getSupabaseClientForRequest(request);
-    const body = (await request.json()) as Record<string, unknown>;
-
-    const patch: Partial<NotificationPreferences> = {};
-    for (const field of [...PRO_FIELDS, ...FREE_FIELDS]) {
-      if (typeof body[field] === "boolean") patch[field] = body[field];
-    }
+    const patch = parsePreferencesPatch(await request.json().catch(() => null));
     if (Object.keys(patch).length === 0) {
       return NextResponse.json(
-        { error: `Provide any of: ${[...PRO_FIELDS, ...FREE_FIELDS].join(", ")}` },
+        { error: `Provide any of: ${ALL_PREFERENCE_FIELDS.join(", ")}` },
         { status: 400 },
       );
     }
 
-    const gate = await getSubscriptionGateContext(supabase, user.id);
-    const touchesPro = PRO_FIELDS.some((field) => field in patch);
-    if (touchesPro && !gate.canUseActivityAlerts) {
-      return NextResponse.json(
-        {
-          error: "Activity alerts are available on Pro. Upgrade to change notification preferences.",
-          code: "ACTIVITY_ALERTS_PRO_REQUIRED",
-        },
-        { status: 403 },
-      );
-    }
+    const gate = preferencesGate(await getSubscriptionGateContext(supabase, user.id));
+    const denial = preferencesPatchDenial(patch, gate);
+    if (denial) return NextResponse.json(denial, { status: 403 });
 
     const preferences = await updateNotificationPreferences(supabase, user.id, patch);
-    return NextResponse.json(jsonPreferences(preferences, gate.canUseActivityAlerts));
+    return NextResponse.json(preferencesResponse(preferences, gate));
   } catch (e) {
     if (e instanceof AuthRequiredError) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

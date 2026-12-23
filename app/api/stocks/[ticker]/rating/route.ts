@@ -1,6 +1,12 @@
 import { getSubscriptionGateContext } from "@/lib/account/subscription-gate";
 import { resolveAuthUserFromRequest } from "@/lib/auth/resolve-auth-user";
-import { handleRatingCoverageRequest, handleRatingRequest, ratingLoadOptions, type RatingHandlerDeps } from "@/lib/finsepa-rating/handler";
+import {
+  handleRatingCoverageRequest,
+  handleRatingRequest,
+  ratingLoadOptions,
+  type RatingHandlerDeps,
+  type RatingLoadOptions,
+} from "@/lib/finsepa-rating/handler";
 import { previewRequestDeps } from "@/lib/finsepa-rating/preview-requests.server";
 import { ratingStorageMode } from "@/lib/finsepa-rating/object-store.server";
 import { isRatingCoveredFromStorage, loadRatingPayloadFromStorage } from "@/lib/finsepa-rating/storage-jobs.server";
@@ -52,7 +58,7 @@ function deps(request: Request): RatingHandlerDeps {
       ? { isCovered: isRatingCoveredFromStorage, loadPayload: loadRatingPayloadFromStorage }
       : {
           isCovered: isRatingCovered,
-          loadPayload: async (t: string, opts: { history: boolean }) => (opts.history ? loadRatingPayloadWithHistory(t) : loadRatingPayload(t)),
+          loadPayload: async (t: string, opts: RatingLoadOptions) => (opts.history ? loadRatingPayloadWithHistory(t) : loadRatingPayload(t)),
         }),
     previewRequests: previewRequestDeps(),
   };

@@ -67,6 +67,26 @@ export async function loadRatingPayloadFromStorage(ticker: string, opts: { histo
   return payload;
 }
 
+// ── Rating alerts (read-only) ────────────────────────────────────────────────────────────────
+
+/** Manifests and the index, revalidated, before coverage and close checks. */
+export async function pullRatingAlertManifests(): Promise<void> {
+  await pullRatingObjects([...MANIFESTS, "index/ratings.json"], { fresh: true });
+}
+
+export const RATING_ALERT_PULL_BATCH = 50;
+
+/**
+ * Exactly the objects the Rating API reads for each ticker's payload (record(s) by coverage kind,
+ * Preview record where one exists, daily overlay), revalidated, `batch` tickers at a time.
+ */
+export async function pullRatingAlertObjects(tickers: readonly string[], batch = RATING_ALERT_PULL_BATCH): Promise<void> {
+  for (let i = 0; i < tickers.length; i += batch) {
+    const rels = tickers.slice(i, i + batch).flatMap((t) => payloadObjects(normalizeRatingTicker(t), false));
+    await pullRatingObjects(rels, { fresh: true, concurrency: 16 });
+  }
+}
+
 // ── Scheduled jobs (production writer) ───────────────────────────────────────────────────────
 
 /** Jobs start from storage, never from a warm instance's older copy. */

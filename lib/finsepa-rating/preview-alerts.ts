@@ -2,15 +2,15 @@
  * Local dry run of rating events for listings whose latest score comes from Preview rows (Preview
  * coverage, stale-archive fallback, supplementary listings). Separate from real alerts: own event
  * keys and channel, never stored or sent. Only events that don't depend on the Opportunity filter
- * (color change, fundamentals weakened), on fresh scores, away from the archive→Preview switch.
+ * (Buy / Strong Buy upgrade, other color change, fundamentals weakened), on fresh scores, away from the archive→Preview switch.
  */
 
 import { decideRatingAccess } from "@/lib/finsepa-rating/access";
-import { ratingAlertCandidates, RATING_ALERT_PRIORITY, type RatingAlertEvent } from "@/lib/finsepa-rating/alerts";
+import { previewAlertSource, ratingAlertCandidates, RATING_ALERT_PRIORITY, type RatingAlertEvent } from "@/lib/finsepa-rating/alerts";
 import { normalizeRatingTicker } from "@/lib/finsepa-rating/record";
 import type { RatingFullPayload } from "@/lib/finsepa-rating/types";
 
-export const PREVIEW_DRY_RUN_KINDS = ["zone_changed", "fundamentals_weakened"] as const;
+export const PREVIEW_DRY_RUN_KINDS = ["buy_signal", "zone_changed", "fundamentals_weakened"] as const;
 export const PREVIEW_DRY_RUN_CHANNEL = "local_preview_dry_run" as const;
 
 export type PreviewDryRunSource = "preview" | "archive_fallback" | "supplement";
@@ -26,11 +26,7 @@ export type PreviewDryRunDelivery = PreviewDryRunEvent & { userId: string; dedup
 
 /** Which Preview path a payload uses; null for archive-only payloads (real alert path) and stale scores. */
 export function previewDryRunSource(payload: RatingFullPayload): PreviewDryRunSource | null {
-  if (payload.asOf.stale || !payload.current) return null;
-  const c = payload.coverage;
-  if (c.kind === "preview") return "preview";
-  if (c.kind === "archive") return c.previewFrom ? "archive_fallback" : null;
-  return "supplement";
+  return previewAlertSource(payload);
 }
 
 function previewFromOf(payload: RatingFullPayload): string | null {

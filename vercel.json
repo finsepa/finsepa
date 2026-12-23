@@ -123,6 +123,10 @@
     {
       "path": "/api/cron/finsepa-rating-preview",
       "schedule": "45 * * * *"
+    },
+    {
+      "path": "/api/cron/finsepa-rating-alerts",
+      "schedule": "55 * * * *"
     }
   ]
 }

@@ -1,10 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { SegmentedControl } from "@/components/design-system";
-import { MOBILE_PANEL_CARD_CLASS } from "@/components/design-system/card-surface-styles";
+import {
+  MOBILE_PANEL_CARD_CLASS,
+  OVERVIEW_SECTION_TITLE_GAP_CLASS,
+  STOCK_OVERVIEW_SECTION_HEADING_CLASS,
+} from "@/components/design-system/card-surface-styles";
 import { SkeletonBox } from "@/components/markets/skeleton";
 import { Spinner, SpinnerLabel } from "@/components/ui/spinner";
 import { PATH_ACCOUNT_PLANS } from "@/lib/auth/routes";
@@ -29,7 +33,7 @@ import type {
   RatingPriceHistory,
 } from "@/lib/finsepa-rating/types";
 import { RATING_ZONES, ratingZoneFor } from "@/lib/finsepa-rating/zones";
-import { ChevronDown, Info, Lock } from "@/lib/icons";
+import { Info, Lock } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 
 import { ChartControls } from "../chart-controls";
@@ -49,21 +53,23 @@ const CARD = cn(MOBILE_PANEL_CARD_CLASS, "p-4 sm:p-5");
  * Container queries with a viewport fallback for browsers without them.
  */
 const RATING_LAYOUT_CSS = `
-.fsr-root{container-type:inline-size}
+.fsr-root{container-type:inline-size;display:grid;grid-template-columns:minmax(0,1fr);row-gap:40px}
 .fsr-tabs{scrollbar-width:none}
 .fsr-tabs::-webkit-scrollbar{display:none}
 .fsr-tab{padding-left:10px;padding-right:10px}
 .fsr-tab-line{font-size:12px;column-gap:6px}
-.fsr-top,.fsr-cats{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:stretch}
+.fsr-top,.fsr-cats{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:stretch}
 .fsr-top>*,.fsr-cats>*{min-width:0}
 .fsr-top>:only-child,.fsr-cats>:last-child:nth-child(odd){grid-column:1/-1}
 .fsr-cat{display:flex;flex-direction:column}
 .fsr-cat-head{position:relative;display:flex;align-items:center;justify-content:space-between;column-gap:12px}
-.fsr-cat-name{display:inline-flex;align-items:center;column-gap:6px;min-width:0}
+.fsr-cat-name{display:inline-flex;align-items:center;column-gap:8px;min-width:0}
 .fsr-cat-score{display:inline-flex;align-items:baseline;column-gap:8px;flex:none}
 .fsr-metrics{margin:12px 0 0;padding:0;list-style:none}
 .fsr-metric{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:baseline;padding:8px 0}
-.fsr-metric+.fsr-metric{border-top:1px solid var(--fs-stroke,rgba(127,127,127,.2))}
+.fsr-metric+.fsr-metric{position:relative}
+.fsr-metric+.fsr-metric::before,.fsr-dash-top::before{content:"";position:absolute;left:0;right:0;top:0;height:1px;background-image:repeating-linear-gradient(90deg,var(--fs-stroke) 0,var(--fs-stroke) 4px,transparent 4px,transparent 8px)}
+.fsr-dash-top{position:relative}
 .fsr-metric-name{min-width:0}
 .fsr-metric-value{text-align:right;white-space:nowrap}
 @container (min-width:64rem){
@@ -251,7 +257,6 @@ function RatingFull({
   const [category, setCategory] = useState<RatingChartCategory>("classic");
   const [range, setRange] = useState<RatingChartRange>(focusDate ? "1Y" : DEFAULT_RANGE);
   const [focus, setFocus] = useState<string | null>(focusDate);
-  const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [history, setHistory] = useState<RatingPriceHistory | null>(() => {
     const cached = peekRating(historyEndpoint);
     return cached?.access === "full" ? (cached.history ?? null) : null;
@@ -277,8 +282,8 @@ function RatingFull({
   const insightLists =
     latestInsight && cur
       ? [
-          { title: "Also working for it", tone: "up" as const, items: latestInsight.strengths },
-          { title: "Also holding it back", tone: "down" as const, items: latestInsight.risks },
+          { title: "Strengths", tone: "up" as const, items: latestInsight.strengths },
+          { title: "Risks", tone: "down" as const, items: latestInsight.risks },
         ].filter((l) => l.items.length)
       : [];
   const changeRange = (r: RatingChartRange) => {
@@ -287,11 +292,11 @@ function RatingFull({
   };
 
   return (
-    <div className="fsr-root grid w-full min-w-0 grid-cols-1 gap-6" data-testid="finsepa-rating">
+    <div className="fsr-root grid w-full min-w-0 grid-cols-1 gap-10" data-testid="finsepa-rating">
       <style>{RATING_LAYOUT_CSS}</style>
       <section className="min-w-0" aria-label="Rating history chart">
         <div className="mb-3 sm:hidden">
-          <ScoreHeader payload={chartPayload} category={category} index={activeIndex} />
+          <ScoreHeader payload={chartPayload} category={category} index={null} />
         </div>
 
         <ChartControls
@@ -299,7 +304,7 @@ function RatingFull({
           onRangeChange={() => {}}
           titleSlot={
             <div className="hidden sm:block">
-              <ScoreHeader payload={chartPayload} category={category} index={activeIndex} />
+              <ScoreHeader payload={chartPayload} category={category} index={null} />
             </div>
           }
           rangeSlot={
@@ -330,7 +335,6 @@ function RatingFull({
               category={category}
               range={range}
               focusDate={focus}
-              onActiveIndexChange={setActiveIndex}
               historyCount={historyCount}
             />
             {historyLoading ? (
@@ -392,17 +396,16 @@ function RatingFull({
       </div>
 
       <section aria-labelledby="rating-drivers-title" data-testid="rating-drivers">
-        <h3 id="rating-drivers-title" className="mb-3 text-[16px] font-semibold leading-6 text-fg">
+        <h3 id="rating-drivers-title" className={cn(OVERVIEW_SECTION_TITLE_GAP_CLASS, STOCK_OVERVIEW_SECTION_HEADING_CLASS)}>
           Category breakdown
         </h3>
         <div className="fsr-cats">
           {payload.drivers.map((c) => (
-            <CategoryCard key={c.id} category={c} lastFiling={payload.asOf.lastFiling} />
+            <CategoryCard key={c.id} category={c} />
           ))}
         </div>
       </section>
 
-      <Methodology payload={payload} />
     </div>
   );
 }
@@ -498,7 +501,7 @@ function ScoreHeader({
   let stale = false;
   if (index != null && s.d[index]) {
     score = s[CATEGORY_KEY[category]][index] ?? null;
-    subtitle = `${fmtDate(s.d[index]!)} close`;
+    subtitle = `${fmtDate(s.d[index]!)}`;
     opp = s.o[index] === 1;
     exc = s.x[index] === 1;
   } else {
@@ -506,9 +509,9 @@ function ScoreHeader({
     score = cur ? (classic ? cur.score : cur.categories[category]) : null;
     stale = payload.asOf.stale;
     subtitle = !stale
-      ? `As of ${fmtDate(close)} close`
+      ? `As of ${fmtDate(close)}`
       : scored
-        ? `Last scored ${fmtDate(scored)} close · price through ${fmtDate(close)}`
+        ? `Last scored ${fmtDate(scored)} · price through ${fmtDate(close)}`
         : `Price through ${fmtDate(close)}`;
     opp = !!cur?.opportunity;
     exc = !!cur?.exceptional;
@@ -528,14 +531,6 @@ function ScoreHeader({
       />
       <div className="min-w-0">
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 6, rowGap: 2 }}>
-          {!classic ? (
-            <span
-              className="rounded-md border border-stroke px-1.5 py-0.5 text-[11px] font-medium leading-4 text-fg"
-              data-testid="rating-score-category"
-            >
-              {RATING_CATEGORY_LABEL[category]}
-            </span>
-          ) : null}
           <span
             className={cn("text-[17px] font-semibold leading-6", !zone && "text-fg-muted")}
             style={zone ? { color: zoneText(zone.color) } : undefined}
@@ -544,15 +539,6 @@ function ScoreHeader({
             {zone ? zone.label : "Not rated"}
           </span>
           <RatingKeyPopover />
-          {isPreviewScore(payload) ? (
-            <span
-              className="rounded-md border border-dashed border-stroke px-1.5 py-0.5 text-[11px] font-medium leading-4 text-fg-muted"
-              title={payload.coverage.note}
-              data-testid="rating-preview-badge"
-            >
-              Preview
-            </span>
-          ) : null}
           {stale ? (
             <span
               className="rounded-md bg-[#F59E0B]/15 px-1.5 py-0.5 text-[11px] font-medium leading-4 text-[#B45309] dark:text-[#F5B544]"
@@ -651,7 +637,7 @@ function CategoryScoreTabs({
             }}
             onKeyDown={(e) => onKeyDown(e, i)}
             className={cn(
-              "fsr-tab min-w-0 snap-start rounded-xl border pb-2.5 pt-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
+              "fsr-tab min-w-0 snap-start rounded-xl border py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
               selected
                 ? "border-fg/60 bg-surface-muted shadow-card"
                 : "border-stroke bg-transparent hover:bg-surface-muted/60",
@@ -660,23 +646,25 @@ function CategoryScoreTabs({
           >
             <span
               className="fsr-tab-line leading-5"
-              style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between" }}
+              style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}
             >
               <span className={cn("whitespace-nowrap", selected ? "font-semibold text-fg" : "font-medium text-fg-muted")}>
-                {id === "classic" ? "Summary" : RATING_CATEGORY_LABEL[id]}
+                {id === "classic" ? "Summary" : id === "health" ? "Health" : RATING_CATEGORY_LABEL[id]}
               </span>
-              <span
-                className={cn("shrink-0 font-semibold tabular-nums", !zone && "text-fg-muted")}
-                style={zone ? { color: zoneText(zone.color) } : undefined}
-              >
-                {score ?? "—"}
+              <span className="shrink-0" style={{ display: "inline-flex", alignItems: "center", columnGap: 8 }}>
+                <span className="block h-1 overflow-hidden rounded-full bg-fg/10" style={{ width: 36 }} aria-hidden>
+                  <span
+                    className="block h-full rounded-full"
+                    style={{ width: `${score ?? 0}%`, backgroundColor: zone?.color ?? "#A1A1AA" }}
+                  />
+                </span>
+                <span
+                  className={cn("font-semibold tabular-nums", !zone && "text-fg-muted")}
+                  style={zone ? { color: zoneText(zone.color) } : undefined}
+                >
+                  {score ?? "—"}
+                </span>
               </span>
-            </span>
-            <span className="mt-2 block h-1 overflow-hidden rounded-full bg-fg/10" aria-hidden>
-              <span
-                className="block h-full rounded-full"
-                style={{ width: `${score ?? 0}%`, backgroundColor: zone?.color ?? "#A1A1AA" }}
-              />
             </span>
           </button>
         );
@@ -699,17 +687,22 @@ function matchInsightMetricKey(before: string, after: string): string | null {
   if (/book value/i.test(before)) return "bookValueGrowth";
   if (/equity\s*\/\s*assets/i.test(before)) return "equityToAssets";
   if (/cash\s*\/\s*assets/i.test(before)) return "cashToAssets";
+  if (/\bp\/e\b/i.test(before)) return "pe";
+  if (/\bp\/b\b/i.test(before)) return "pb";
+  if (/\bp\/s\b/i.test(before)) return "ps";
+  if (/current ratio/i.test(before)) return "currentRatio";
   return null;
 }
 
 export type InsightTextPart = { text: string; colorZone?: RatingDriverMetric["colorZone"]; metricKey?: string };
 
-/** Splits an insight narrative so inline metric percentages (and their top/bottom rank %) carry the breakdown's color. */
+/** Splits an insight narrative so inline metric values (%, ×, rank %), category scores, and the rating band/score carry their zone color. */
 export function splitInsightPercentages(text: string, drivers: readonly RatingDriverCategory[]): InsightTextPart[] {
   const zoneByKey = new Map<string, RatingDriverMetric["colorZone"]>();
   for (const c of drivers) for (const m of c.metrics) zoneByKey.set(m.key, m.colorZone);
   const parts: InsightTextPart[] = [];
-  const re = /[+-]?\d+(?:\.\d+)?%/g;
+  const re =
+    /(?:[+-]?\d+(?:\.\d+)?[%×])|(?:(?:Business|Growth|Financial Health|Valuation|Technicals)\s*\(\d+\))|(?:(?:Strong sell|Sell|Hold|Buy|Strong buy|Poor|Weak|Fair|Strong|Excellent)\s*\(\d+\))/g;
   let lastIndex = 0;
   let lastKey: string | null = null;
   for (const match of text.matchAll(re)) {
@@ -717,10 +710,27 @@ export function splitInsightPercentages(text: string, drivers: readonly RatingDr
     const tok = match[0];
     if (pos > lastIndex) parts.push({ text: text.slice(lastIndex, pos) });
     const before = text.slice(lastIndex, pos);
+    const numParen = tok.match(/^(.+\()(\d+)(\))$/);
+    if (numParen) {
+      const score = Number(numParen[2]);
+      const zone = ratingZoneFor(score)?.id;
+      const isRating = /Finsepa Rating at\s+$/i.test(before);
+      if (zone && isRating) {
+        parts.push({ text: tok, colorZone: zone, metricKey: "rating" });
+      } else if (zone) {
+        parts.push({ text: numParen[1]! });
+        parts.push({ text: numParen[2]!, colorZone: zone, metricKey: "category" });
+        parts.push({ text: numParen[3]! });
+      } else {
+        parts.push({ text: tok });
+      }
+      lastIndex = pos + tok.length;
+      continue;
+    }
     const nextPct = text.indexOf("%", pos + tok.length);
     const afterEnd = nextPct < 0 ? pos + tok.length + 40 : Math.min(nextPct, pos + tok.length + 40);
     const after = text.slice(pos + tok.length, afterEnd);
-    const isRank = /\(\s*(?:top|bottom)\s+$/i.test(before) && /^\s+of covered stocks\)/i.test(after);
+    const isRank = tok.endsWith("%") && /\(\s*(?:top|bottom)\s+$/i.test(before) && /^\s+of covered stocks\)/i.test(after);
     const key: string | null = isRank ? lastKey : matchInsightMetricKey(before, after);
     if (!isRank) lastKey = key;
     const colorZone = key ? zoneByKey.get(key) : undefined;
@@ -731,30 +741,70 @@ export function splitInsightPercentages(text: string, drivers: readonly RatingDr
   return parts;
 }
 
+function highlightNarrativeNumbers(text: string, colorRating = false): React.ReactNode {
+  const clean = text.replace(
+    /\b(Business|Growth|Financial Health|Valuation|Technicals|Strong sell|Sell|Hold|Buy|Strong buy|Poor|Weak|Fair|Strong|Excellent)\s*\((\d+)\)/g,
+    "$1 $2",
+  );
+  const parts: React.ReactNode[] = [];
+  const re = colorRating
+    ? /(?:(?:Strong sell|Sell|Hold|Buy|Strong buy|Poor|Weak|Fair|Strong|Excellent)\s+\d+)|(?:[+-]?\d+(?:\.\d+)?[%×]?)/g
+    : /[+-]?\d+(?:\.\d+)?[%×]?/g;
+  let last = 0;
+  for (const m of clean.matchAll(re)) {
+    const pos = m.index!;
+    if (pos > last) parts.push(clean.slice(last, pos));
+    const tok = m[0];
+    const ratingMatch = colorRating ? tok.match(/(\d+)$/) : null;
+    if (colorRating && /[A-Za-z]/.test(tok) && ratingMatch) {
+      const zone = ratingZoneFor(Number(ratingMatch[1]));
+      parts.push(
+        <span
+          key={pos}
+          className="font-semibold tabular-nums"
+          style={zone ? { color: zoneText(zone.color) } : undefined}
+        >
+          {tok}
+        </span>,
+      );
+    } else {
+      parts.push(
+        <span key={pos} className="font-medium tabular-nums text-fg">
+          {tok}
+        </span>,
+      );
+    }
+    last = pos + tok.length;
+  }
+  if (last < clean.length) parts.push(clean.slice(last));
+  return parts;
+}
+
 function InsightSummary({
   insight,
   asOf,
-  drivers,
 }: {
   insight: RatingInsight;
   asOf: string;
   drivers: readonly RatingDriverCategory[];
 }) {
-  const parts = splitInsightPercentages(tooltipNarrative({ ...insight, market: null }, asOf), drivers);
+  const narrative = tooltipNarrative({ ...insight, market: null }, asOf);
+  const splitIdx = narrative.indexOf("That leaves the Finsepa Rating at ");
+  const body = splitIdx > 0 ? narrative.slice(0, splitIdx).trim() : narrative;
+  const closing = splitIdx >= 0 ? narrative.slice(splitIdx).trim() : null;
   return (
-    <div className="max-w-[68ch]">
+    <div className="w-full">
       <p className="mt-2 text-[16px] font-semibold leading-6 text-fg">{insight.headline}</p>
-      <p className="mt-1 text-[14px] leading-[22px] text-fg">
-        {parts.map((part, i) =>
-          part.colorZone ? (
-            <span key={i} className="font-medium tabular-nums" style={metricValueStyle(part.colorZone)} data-metric-key={part.metricKey}>
-              {part.text}
-            </span>
-          ) : (
-            part.text
-          ),
-        )}
-      </p>
+      {body ? (
+        <p className="fsr-dash-top mt-3 pt-3 text-[14px] leading-[22px] text-fg-muted">
+          {highlightNarrativeNumbers(body)}
+        </p>
+      ) : null}
+      {closing ? (
+        <p className="fsr-dash-top mt-3 pt-3 text-[14px] leading-[22px] text-fg-muted">
+          {highlightNarrativeNumbers(closing, true)}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -762,12 +812,19 @@ function InsightSummary({
 function FactList({ title, tone, items }: { title: string; tone: "up" | "down"; items: string[] }) {
   return (
     <div>
-      <p className="text-[13px] font-semibold leading-5 text-fg">{title}</p>
+      <p className={CARD_TITLE} style={{ display: "inline-flex", alignItems: "center", columnGap: 8 }}>
+        <RatingFilledIcon kind={tone === "down" ? "risks" : "strengths"} />
+        <span>{title}</span>
+      </p>
       <ul className="mt-1.5 space-y-1.5">
         {items.map((t) => (
-          <li key={t} className="flex gap-2 text-[13px] leading-5 text-fg">
-            <span className={cn("mt-[7px] size-1.5 shrink-0 rounded-full", tone === "up" ? "bg-up" : "bg-down")} aria-hidden />
-            <span>{t}</span>
+          <li key={t} className="flex items-start gap-2 text-[14px] leading-[22px] text-fg-muted">
+            <span
+              className={cn("size-1.5 shrink-0 rounded-full", tone === "up" ? "bg-up" : "bg-down")}
+              style={{ marginTop: 8 }}
+              aria-hidden
+            />
+            <span>{highlightNarrativeNumbers(t)}</span>
           </li>
         ))}
       </ul>
@@ -775,43 +832,23 @@ function FactList({ title, tone, items }: { title: string; tone: "up" | "down"; 
   );
 }
 
-/** Chart key behind a discreet info button: click/tap toggles, outside click and Esc dismiss. */
+/** Rating color key shown on hover/focus of the discreet info icon. */
 function RatingKeyPopover() {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const panelId = useId();
-
-  useEffect(() => {
-    if (!open) return;
-    panelRef.current?.focus();
-    const onDown = (e: PointerEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setOpen(false);
-        buttonRef.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
   return (
-    <span ref={wrapRef} className="relative inline-flex">
+    <span
+      className="relative inline-flex"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false);
+      }}
+    >
       <button
-        ref={buttonRef}
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        aria-label="Rating colors"
         aria-expanded={open}
-        aria-controls={panelId}
-        aria-label="Rating colors and markers"
         className="inline-flex size-6 items-center justify-center rounded-full text-fg-muted transition-colors hover:bg-surface-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         data-testid="rating-key-button"
       >
@@ -819,15 +856,8 @@ function RatingKeyPopover() {
       </button>
       {open ? (
         <div
-          ref={panelRef}
-          id={panelId}
-          role="dialog"
-          aria-label="Rating colors and markers"
-          tabIndex={-1}
-          onBlur={(e) => {
-            if (!wrapRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
-          }}
-          className="absolute left-0 top-full z-30 mt-2 w-[248px] rounded-xl border border-stroke bg-surface p-3 text-[12px] leading-4 text-fg shadow-card outline-none"
+          role="tooltip"
+          className="pointer-events-none absolute left-0 top-full z-50 mt-2 w-[200px] rounded-xl border border-stroke bg-surface p-3 text-[12px] leading-4 text-fg shadow-card"
           data-testid="rating-key-popover"
         >
           <ul className="space-y-1.5">
@@ -845,31 +875,14 @@ function RatingKeyPopover() {
               Not rated
             </li>
           </ul>
-          <ul className="mt-2.5 space-y-1.5 border-t border-stroke pt-2.5">
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 h-3 w-4 shrink-0 rounded-sm bg-[rgba(54,74,255,0.18)]" aria-hidden />
-              <span>Opportunity period</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 size-3 shrink-0 rounded-full border-2 border-[#11703A] bg-[#2CD86F] dark:border-[#CFF7DE]" aria-hidden />
-              <span>Exceptional: Opportunity while the S&amp;P 500 is 20%+ below its 252-day high</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 h-3 w-4 shrink-0 border-l border-dashed border-fg-muted" aria-hidden />
-              <span>Current EOD closes after the archive</span>
-            </li>
-          </ul>
-          <p className="mt-2.5 text-[11px] leading-4 text-fg-muted">
-            Classic colors need 3 sessions at least 2 points past a boundary.
-          </p>
         </div>
       ) : null}
     </span>
   );
 }
 
-/** Monochrome filled 16px icons for the Insight heading and Category breakdown rows. */
-function RatingFilledIcon({ kind }: { kind: "insight" | RatingDriverCategory["id"] }) {
+/** Monochrome filled 16px icons for the Insight, Risks/Strengths, and Category breakdown headings. */
+function RatingFilledIcon({ kind }: { kind: "insight" | "risks" | "strengths" | RatingDriverCategory["id"] }) {
   const props = {
     width: 16,
     height: 16,
@@ -884,8 +897,28 @@ function RatingFilledIcon({ kind }: { kind: "insight" | RatingDriverCategory["id
     case "insight":
       return (
         <svg {...props}>
-          <path d="M6.5 1.5c.3 2.5 1.5 3.7 4 4-2.5.3-3.7 1.5-4 4-.3-2.5-1.5-3.7-4-4 2.5-.3 3.7-1.5 4-4Z" />
-          <path d="M12.2 8.8c.18 1.4.82 2.02 2.2 2.2-1.38.18-2.02.82-2.2 2.2-.18-1.38-.82-2.02-2.2-2.2 1.38-.18 2.02-.82 2.2-2.2Z" />
+          <path d="M6.75 1.25c.45 3.1 1.65 4.3 4.75 4.75-3.1.45-4.3 1.65-4.75 4.75-.45-3.1-1.65-4.3-4.75-4.75 3.1-.45 4.3-1.65 4.75-4.75Z" />
+          <path d="M12.25 9.25c.25 1.65.85 2.25 2.5 2.5-1.65.25-2.25.85-2.5 2.5-.25-1.65-.85-2.25-2.5-2.5 1.65-.25 2.25-.85 2.5-2.5Z" />
+        </svg>
+      );
+    case "risks":
+      return (
+        <svg {...props}>
+          <path
+            fillRule="evenodd"
+            clipRule="evenodd"
+            d="M6.86 2.57a1.32 1.32 0 0 1 2.28 0l5.15 8.92A1.32 1.32 0 0 1 13.15 13.5H2.85a1.32 1.32 0 0 1-1.14-2.01l5.15-8.92ZM8 5.5a.75.75 0 0 0-.75.75v2.75a.75.75 0 0 0 1.5 0V6.25A.75.75 0 0 0 8 5.5Zm0 5.15a.85.85 0 1 0 0 1.7.85.85 0 0 0 0-1.7Z"
+          />
+        </svg>
+      );
+    case "strengths":
+      return (
+        <svg {...props}>
+          <path
+            fillRule="evenodd"
+            clipRule="evenodd"
+            d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm3.03 5.03a.75.75 0 0 0-1.06-1.06L7.25 8.19 6.03 6.97a.75.75 0 0 0-1.06 1.06l1.75 1.75a.75.75 0 0 0 1.06 0l3.25-3.25Z"
+          />
         </svg>
       );
     case "business":
@@ -934,97 +967,6 @@ function RatingFilledIcon({ kind }: { kind: "insight" | RatingDriverCategory["id
   }
 }
 
-/** Compact Info button + tooltip for category cadence: hover, focus, tap, Escape and outside-click dismiss. */
-function CadenceInfoPopover({ id, label, text }: { id: string; label: string; text: string }) {
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  // Set by a closing click or Escape; hover/focus can't reopen until both pointer and focus have left.
-  const [dismissed, setDismissed] = useState(false);
-  const open = !dismissed && (hovered || focused || pinned);
-  const wrapRef = useRef<HTMLSpanElement>(null);
-  const tipId = useId();
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) {
-        setPinned(false);
-        setHovered(false);
-        setFocused(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setPinned(false);
-        setDismissed(true);
-      }
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  return (
-    <span
-      ref={wrapRef}
-      className="inline-flex shrink-0"
-      onPointerEnter={(e) => {
-        if (e.pointerType === "mouse") setHovered(true);
-      }}
-      onPointerLeave={(e) => {
-        if (e.pointerType !== "mouse") return;
-        setHovered(false);
-        if (!focused) setDismissed(false);
-      }}
-      onBlur={(e) => {
-        if (!wrapRef.current?.contains(e.relatedTarget as Node | null)) {
-          setFocused(false);
-          setPinned(false);
-          if (!hovered) setDismissed(false);
-        }
-      }}
-    >
-      <button
-        type="button"
-        onClick={() => {
-          if (pinned) {
-            setPinned(false);
-            setDismissed(true);
-          } else {
-            setPinned(true);
-            setDismissed(false);
-          }
-        }}
-        onFocus={(e) => {
-          if (e.currentTarget.matches(":focus-visible")) setFocused(true);
-        }}
-        aria-label={`${label} update cadence`}
-        aria-expanded={open}
-        aria-controls={tipId}
-        aria-describedby={open ? tipId : undefined}
-        className="inline-flex size-5 items-center justify-center rounded-full text-fg-muted transition-colors hover:bg-surface-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        data-testid={`rating-cadence-info-${id}`}
-      >
-        <Info className="size-3.5" aria-hidden />
-      </button>
-      {open ? (
-        <span
-          id={tipId}
-          role="tooltip"
-          className="absolute left-0 top-full z-30 mt-1.5 max-w-full rounded-lg border border-stroke bg-surface px-2.5 py-1.5 text-[12px] font-normal leading-4 text-fg shadow-card"
-          data-testid={`rating-cadence-tooltip-${id}`}
-        >
-          {text}
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
 /** Valid value without a stored percentile: neutral, outside the rating palette. */
 const UNRANKED_VALUE_COLOR = "#3E7BFA";
 
@@ -1035,32 +977,63 @@ export function metricValueStyle(colorZone: RatingDriverMetric["colorZone"]): Re
   return zone ? { color: zoneText(zone.color) } : undefined;
 }
 
-/** Always-expanded category card: icon, name + cadence info, colored score + band, every itemized input. */
-function CategoryCard({ category, lastFiling }: { category: RatingDriverCategory; lastFiling: string | null }) {
+/** Always-expanded category card: icon, name, colored score (with zone breakdown on hover), every itemized input. */
+function CategoryCard({ category }: { category: RatingDriverCategory }) {
   const zone = ratingZoneFor(category.score);
-  const cadenceText =
-    category.cadence === "daily" ? "Re-scored daily with the close" : `Monthly · filings through ${fmtDate(lastFiling)}`;
   return (
     <article className={cn(CARD, "fsr-cat")} aria-labelledby={`rating-cat-${category.id}`} data-testid={`rating-driver-${category.id}`}>
       <div className="fsr-cat-head">
         <span className="fsr-cat-name">
           <RatingFilledIcon kind={category.id} />
-          <span id={`rating-cat-${category.id}`} className="truncate text-[15px] font-semibold leading-5 text-fg">
-            {category.label}
+          <span id={`rating-cat-${category.id}`} className={cn("truncate", CARD_TITLE)}>
+            {category.id === "health" ? "Health" : category.label}
           </span>
-          <CadenceInfoPopover id={category.id} label={category.label} text={cadenceText} />
         </span>
-        <span className="fsr-cat-score">
+        <span className="fsr-cat-score group relative">
           <span
-            className={cn("text-[18px] font-semibold leading-6 tabular-nums", !zone && "text-fg-muted")}
+            tabIndex={0}
+            className={cn(
+              "cursor-default rounded text-[18px] font-semibold leading-6 tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-accent",
+              !zone && "text-fg-muted",
+            )}
             style={zone ? { color: zoneText(zone.color) } : undefined}
+            aria-label={`${category.label} score ${category.score ?? "not rated"}${zone ? ` (${zone.label})` : ""}`}
             data-testid={`rating-driver-score-${category.id}`}
           >
             {category.score ?? "—"}
           </span>
-          <span className="text-[12px] font-medium leading-4" style={zone ? { color: zoneText(zone.color) } : undefined}>
-            {zone?.label ?? "Not rated"}
-          </span>
+          <div
+            role="tooltip"
+            className="pointer-events-none invisible absolute right-0 top-full z-30 mt-2 w-[188px] rounded-xl border border-stroke bg-surface p-2.5 text-[12px] leading-4 text-fg opacity-0 shadow-card transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+            data-testid={`rating-driver-score-tooltip-${category.id}`}
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-stroke pb-1.5">
+              <span className="font-semibold" style={zone ? { color: zoneText(zone.color) } : undefined}>
+                {zone?.label ?? "Not rated"}
+              </span>
+              <span className="tabular-nums text-fg-muted">{category.score != null ? `${category.score} / 100` : "—"}</span>
+            </div>
+            <ul className="space-y-1">
+              {RATING_ZONES.map((z) => {
+                const active = zone?.id === z.id;
+                return (
+                  <li
+                    key={z.id}
+                    className={cn(
+                      "flex items-center justify-between gap-2",
+                      active ? "font-semibold text-fg" : "text-fg-muted",
+                    )}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <span className="h-0.5 w-3.5 rounded-full" style={{ backgroundColor: z.color }} aria-hidden />
+                      {z.label}
+                    </span>
+                    <span className="tabular-nums">{z.id === "poor" ? "<40" : `${z.min}+`}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         </span>
       </div>
       {category.metrics.length === 0 ? (
@@ -1076,7 +1049,6 @@ function CategoryCard({ category, lastFiling }: { category: RatingDriverCategory
             <li
               key={m.key}
               className="fsr-metric text-[13px] leading-5"
-              title={m.hint}
               data-testid={`rating-metric-${m.key}`}
               data-reconstructed={m.reconstructed ? "" : undefined}
             >
@@ -1093,138 +1065,6 @@ function CategoryCard({ category, lastFiling }: { category: RatingDriverCategory
         </ul>
       )}
     </article>
-  );
-}
-
-/** Latest score comes from a local Preview row (Preview coverage, or supplementary months after the archive). */
-function isPreviewScore(payload: RatingFullPayload): boolean {
-  const c = payload.coverage;
-  if (c?.kind === "preview") return true;
-  return (c?.kind === "supplement" || c?.kind === "archive") && c.previewFrom != null && payload.asOf.fundamentalsMonth >= c.previewFrom;
-}
-
-function Methodology({ payload }: { payload: RatingFullPayload }) {
-  const [open, setOpen] = useState(false);
-  const prov = payload.provenance;
-  return (
-    <div className={CARD}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center justify-between gap-2 text-left"
-        aria-expanded={open}
-      >
-        <span className="text-[16px] font-semibold leading-6 text-fg">Methodology &amp; data</span>
-        <ChevronDown className={cn("size-4 text-fg-muted transition-transform", open && "rotate-180")} aria-hidden />
-      </button>
-      {open ? (
-        <div className="mt-4 grid grid-cols-1 gap-x-8 gap-y-4 text-[13px] leading-5 text-fg md:grid-cols-2">
-          {payload.coverage?.kind === "archive" && payload.coverage.previewFrom ? (
-            <MethodBlock title="Preview fallback">
-              The archived score for this stock is stale. Until a fresh archived snapshot arrives, month-ends from{" "}
-              {fmtDate(payload.coverage.previewFrom)} (at most the last three, and only months the archive leaves unrated)
-              use local Preview rows generated from EODHD filings with verified dates before each month end and
-              split-adjusted closes, scored with the same monthly formulas and daily cadence. Preview Valuation uses
-              absolute scales without the archive&apos;s sector comparison. Earlier archived rows are shown as archived; Preview
-              months never turn Opportunity on and produce no alerts. The archived rating takes over again as soon as it is fresh.
-            </MethodBlock>
-          ) : null}
-          {payload.coverage?.kind === "supplement" ? (
-            <MethodBlock title="Coverage">
-              Archived Finsepa Rating scores (all five categories, including sector-relative Valuation), filings and
-              adjusted closes from the prototype, for a listing outside its historical S&amp;P 500 sample. That sample
-              also supplied the monthly Opportunity filter, so Opportunity and Exceptional are unavailable here unless the
-              stock&apos;s price rules them out, and there are no alerts. Percentile colors rank against the 488-stock sample.
-              {payload.coverage.previewFrom
-                ? ` Month-ends from ${fmtDate(payload.coverage.previewFrom)} are local Preview rows (EODHD filings and prices, Valuation on absolute scales) because the archive ends earlier.`
-                : ""}{" "}
-              Imported {fmtDate(payload.coverage.importedAt.slice(0, 10))}.
-            </MethodBlock>
-          ) : null}
-          {payload.coverage?.kind === "preview" ? (
-            <MethodBlock title="Preview coverage">
-              This stock is outside the imported archive. Its monthly rows are generated locally from EODHD statements
-              (verified filing or earnings-report dates strictly before each month end) and
-              split-adjusted daily closes, with the recovered Business, Growth and Financial Health formulas and the same
-              daily cadence. Valuation is scored on absolute P/E, P/B, P/S and FCF-yield scales; the archive compares
-              Valuation within sectors, so Preview Valuation and Classic scores can differ from an archived rating.
-              Percentile colors use the archive universe. Opportunity and Exceptional are unavailable unless the price rules
-              them out, and there are no alerts.
-              {payload.coverage.fxConverted && payload.coverage.reportCurrency
-                ? ` Statements are reported in ${payload.coverage.reportCurrency}; amounts are converted to USD at the EODHD rate on each month end before comparing with the USD price.`
-                : ""}{" "}
-              Generated {fmtDate(payload.coverage.generatedAt.slice(0, 10))}.
-            </MethodBlock>
-          ) : null}
-          <MethodBlock title="Classic score">
-            The rounded average of Business, Growth, Financial Health, Valuation and Technicals, each weighted 20%.
-            Requires at least 12 of 19 metrics and all five categories. Bands: Poor under 40, Weak 40, Fair 55, Strong 70,
-            Excellent 85.
-          </MethodBlock>
-          <MethodBlock title="Daily cadence">
-            Rated on every close. Business, Growth and Financial Health come from the monthly snapshot (filings published
-            before month end). Valuation (P/E, P/B, P/S, FCF yield) and Technicals (52-week drawdown, RSI, 50/200-day
-            averages) are re-scored daily from the close. Technicals reward pullbacks: deeper drawdowns and prices below
-            their averages score higher.
-          </MethodBlock>
-          <MethodBlock title="Confirmed color">
-            The chart color changes only after 3 consecutive sessions in a new band, at least 2 points past the boundary
-            (green from 72, leaving green at 67 or below). Until then the last score of the old band is kept. If Business
-            or Financial Health falls 15+ points, or Growth 20+, in a new monthly snapshot, the downgrade applies at once.
-          </MethodBlock>
-          <MethodBlock title="Opportunity & Exceptional">
-            Opportunity (blue) is the archived monthly Base filter, held for the month it applies to. Exceptional (green
-            marker) is an Opportunity month while the S&amp;P 500 was at least 20% below its 252-day high at that month-end;
-            it does not depend on the rating color and never uses later market returns. Months without an archived flag
-            (outside the sample, Preview rows) need the prototype&apos;s legacy Business and price scores, which are not
-            available, so the filter shows as unavailable (&quot;n/a&quot;) rather than off, unless the stock is less than 20%
-            below its 252-day high, which rules it out. Unavailable months never start or end a period.
-          </MethodBlock>
-          <MethodBlock title="Insights">
-            Generated by fixed rules from the labelled figures, never by an AI model. Each insight is point-in-time and
-            refreshes on a color change, a 5-point move, a new filing, an Opportunity change, or after 30 days.
-          </MethodBlock>
-          <MethodBlock title="What is itemized">
-            Category scores come from the archive; the breakdown shows all 19 archived inputs. Eleven are labelled in the
-            source data: net margin, revenue and EPS growth (YoY), P/E, P/B, P/S, FCF yield and the four technicals.
-            The other eight carry no label in the archive; their identities were reconstructed from prototype filing
-            fields and SEC records: operating margin, ROCE, profitable period, profitable periods (last 8 reports) and
-            book value per share growth vs. the previous report, plus equity / assets, current ratio and cash / assets
-            for Financial Health. These reconstructed rows show the archived value only, with no rank or scale score,
-            and are not used in insights or alerts. The exact formulas combining inputs into the Business, Growth and
-            Financial Health scores are not known, so no weights are shown.
-          </MethodBlock>
-          <MethodBlock title="Value colors">
-            Breakdown values use the rating bands (Poor under 40, Weak 40, Fair 55, Strong 70, Excellent 85). Fundamentals
-            are colored by the stored universe percentile of their monthly value; Valuation and Technicals by their scale
-            score; profitable period (Yes = 100, No = 0) and profitable periods by the value itself. Blue marks a value
-            with no stored percentile, grey a missing value. Colors are for reading only and don&apos;t change any score.
-          </MethodBlock>
-          <MethodBlock title="Data & limits">
-            {prov.archive.label}: {prov.archive.note} Imported {fmtDate(prov.archive.importedAt.slice(0, 10))}.
-            {prov.current
-              ? ` Closes after the archive come from ${prov.current.source}, refreshed ${fmtDate(prov.current.refreshedAt.slice(0, 10))}; fundamentals stay on the ${fmtDate(payload.asOf.fundamentalsMonth)} snapshot until a new one is imported.`
-              : ""}{" "}
-            Ratings stop (grey) once the snapshot is older than 35 days. No future returns are shown.{" "}
-            {payload.coverage?.kind === "preview" ? "Generated" : "Archive"}{" "}
-            {fmtDate(prov.archive.from)} – {fmtDate(prov.archive.to)}
-            {prov.current
-              ? `; current EOD closes ${fmtDate(prov.current.from)} – ${fmtDate(prov.current.to)} (${prov.current.sessions} sessions)`
-              : ""}
-            . Not investment advice.
-          </MethodBlock>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function MethodBlock({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <p className="font-semibold">{title}</p>
-      <p className="mt-1 text-fg-muted">{children}</p>
-    </div>
   );
 }
 

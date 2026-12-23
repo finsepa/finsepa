@@ -68,6 +68,13 @@ export function latestCompletedSession(now: Date, delayMinutes = EOD_PUBLICATION
   throw new Error("latestCompletedSession: no session in 20 days");
 }
 
+/** The exchange session immediately before `ymd`. */
+export function previousUsEquitySession(ymd: string): string {
+  let d = addDaysYmd(ymd, -1);
+  for (let i = 0; i < 20 && !isUsEquitySession(d); i++) d = addDaysYmd(d, -1);
+  return d;
+}
+
 /** Sessions strictly after `after` through `through` (inclusive), ascending. */
 export function sessionsBetween(after: string, through: string): string[] {
   const out: string[] = [];

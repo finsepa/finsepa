@@ -449,7 +449,7 @@ export function buildInsight(args: {
   if (support) parts.push(`${support.label} of ${support.display} adds support.`);
   parts.push(`That leaves the Finsepa Rating at ${zone.label} (${score}) at ${closeText}.`);
   if (rawZone.id !== zone.id) parts.push(`The latest daily reading is ${day.raw} (${rawZone.label}), not yet confirmed.`);
-  if (day.shock) parts.push("A sharp drop in the new monthly fundamentals moved the rating down immediately.");
+  if (day.shock) parts.push("The new monthly snapshot showed a sharp decline in Business, Growth or Financial Health.");
   const market = marketDrawdown(day);
   const marketText =
     market != null ? `the S&P 500 was ${Math.abs(market).toFixed(1)}% below its 252-day high at the ${fmtDate(day.month)} snapshot` : null;

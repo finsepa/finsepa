@@ -23,7 +23,9 @@ import { NotificationsEmptyIllustration } from "@/components/portfolio-home/port
 import { EarningsNotificationCard } from "@/components/layout/earnings-notification-card";
 import { SuperinvestorActivityNotificationCard } from "@/components/layout/superinvestor-activity-notification-card";
 import { MarketAlertNotificationCard } from "@/components/layout/market-alert-notification-card";
+import { RatingAlertNotificationCard } from "@/components/layout/rating-alert-notification-card";
 import { isMarketAlertKind } from "@/lib/notifications/market-alerts-model";
+import { isRatingAlertNotificationKind, ratingAlertHref } from "@/lib/notifications/rating-alert-model";
 import { Spinner } from "@/components/ui/spinner";
 import { PillSwitch } from "@/components/ui/pill-switch";
 import {
@@ -127,6 +129,66 @@ function FreeAlertRow({
   );
 }
 
+/** Same locked Pro treatment as the Activity rows: badge, row opens Plans, switch shown off. */
+function ProAlertRow({
+  title,
+  description,
+  lockedDescription,
+  unlocked,
+  pressed,
+  onPressedChange,
+  onUpgrade,
+  disabled,
+}: {
+  title: string;
+  description: string;
+  lockedDescription: string;
+  unlocked: boolean;
+  pressed: boolean;
+  onPressedChange: (next: boolean) => void;
+  onUpgrade: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div
+      className={cn("flex items-center justify-between gap-4 rounded-[12px] py-1", !unlocked && "cursor-pointer")}
+      onClick={!unlocked ? onUpgrade : undefined}
+      onKeyDown={
+        !unlocked
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onUpgrade();
+              }
+            }
+          : undefined
+      }
+      role={!unlocked ? "button" : undefined}
+      tabIndex={!unlocked ? 0 : undefined}
+    >
+      <div className="min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <p className="text-[14px] font-medium leading-5 text-fg">{title}</p>
+          {!unlocked ? <ProFeatureBadge /> : null}
+        </div>
+        <p className="mt-0.5 text-[13px] leading-5 text-fg-muted">{unlocked ? description : lockedDescription}</p>
+      </div>
+      <NotificationPillSwitch
+        pressed={unlocked ? pressed : false}
+        onPressedChange={(next) => {
+          if (!unlocked) {
+            onUpgrade();
+            return;
+          }
+          onPressedChange(next);
+        }}
+        disabled={unlocked ? disabled : false}
+        aria-label={unlocked ? `${title} notifications` : `${title} notifications (Pro)`}
+      />
+    </div>
+  );
+}
+
 export function NotificationsPanelModal({
   open,
   onClose,
@@ -140,6 +202,7 @@ export function NotificationsPanelModal({
   const router = useRouter();
   const plan = usePlanAccessOptional();
   const canUseActivityAlerts = plan?.canUseActivityAlerts !== false;
+  const canUseRatingAlerts = plan?.isPro === true;
   const [view, setView] = useState<PanelView>("list");
   const [previewItem, setPreviewItem] = useState<EarningsCalendarItem | null>(null);
   const [previewNotificationId, setPreviewNotificationId] = useState<string | null>(null);
@@ -154,6 +217,10 @@ export function NotificationsPanelModal({
     reportsEnabled,
     marketHighLowEnabled,
     priceAlertsEnabled,
+    ratingBuySignalsEnabled,
+    ratingChangesEnabled,
+    ratingOpportunitiesEnabled,
+    ratingFundamentalsEnabled,
     loading: preferencesLoading,
     saving: preferencesSaving,
     setEarningsResults,
@@ -162,6 +229,10 @@ export function NotificationsPanelModal({
     setReports,
     setMarketHighLow,
     setPriceAlerts,
+    setRatingBuySignals,
+    setRatingChanges,
+    setRatingOpportunities,
+    setRatingFundamentals,
     refresh: refreshPreferences,
   } = useNotificationPreferences({ enabled: open });
 
@@ -228,6 +299,16 @@ export function NotificationsPanelModal({
           typeof item.href === "string" && item.href.trim()
             ? item.href.trim()
             : `/superinvestors/${encodeURIComponent(item.ticker)}?tab=activity`;
+        router.push(href);
+        return;
+      }
+      if (isRatingAlertNotificationKind(item.kind)) {
+        void markRead(item.id);
+        onClose();
+        const href =
+          typeof item.href === "string" && item.href.trim()
+            ? item.href.trim()
+            : ratingAlertHref(item.ticker, typeof item.payload?.asOf === "string" ? item.payload.asOf : null);
         router.push(href);
         return;
       }
@@ -580,6 +661,48 @@ export function NotificationsPanelModal({
                       }
                     />
                   </div>
+
+                  <p className={cn(settingsSectionTitleClass, "mt-3")}>Rating</p>
+                  <ProAlertRow
+                    title="Buy & Strong Buy alerts"
+                    description="When a company you follow is upgraded to Buy or Strong Buy"
+                    lockedDescription="Buy and Strong Buy upgrades for companies you follow — available on Pro"
+                    unlocked={canUseRatingAlerts}
+                    pressed={ratingBuySignalsEnabled}
+                    onPressedChange={(next) => void setRatingBuySignals(next)}
+                    onUpgrade={openUpgradePlans}
+                    disabled={preferencesSaving}
+                  />
+                  <ProAlertRow
+                    title="Rating changes"
+                    description="Other rating zone changes for companies you follow, including downgrades"
+                    lockedDescription="Rating zone changes for companies you follow — available on Pro"
+                    unlocked={canUseRatingAlerts}
+                    pressed={ratingChangesEnabled}
+                    onPressedChange={(next) => void setRatingChanges(next)}
+                    onUpgrade={openUpgradePlans}
+                    disabled={preferencesSaving}
+                  />
+                  <ProAlertRow
+                    title="Opportunities"
+                    description="When a company you follow becomes Exceptional or an Opportunity opens or ends"
+                    lockedDescription="Opportunity signals for companies you follow — available on Pro"
+                    unlocked={canUseRatingAlerts}
+                    pressed={ratingOpportunitiesEnabled}
+                    onPressedChange={(next) => void setRatingOpportunities(next)}
+                    onUpgrade={openUpgradePlans}
+                    disabled={preferencesSaving}
+                  />
+                  <ProAlertRow
+                    title="Weaker fundamentals"
+                    description="When a company you follow has a sharp decline in Business, Growth or Financial Health"
+                    lockedDescription="Fundamentals alerts for companies you follow — available on Pro"
+                    unlocked={canUseRatingAlerts}
+                    pressed={ratingFundamentalsEnabled}
+                    onPressedChange={(next) => void setRatingFundamentals(next)}
+                    onUpgrade={openUpgradePlans}
+                    disabled={preferencesSaving}
+                  />
                 </div>
               )
             ) : loading && items.length === 0 ? (
@@ -598,8 +721,8 @@ export function NotificationsPanelModal({
                   <NotificationsEmptyIllustration className="mb-6" />
                   <EmptyTitle>No notifications yet</EmptyTitle>
                   <EmptyDescription className="max-w-[260px]">
-                    Price moves, new highs and lows, earnings, slides, SEC reports, and
-                    followed superinvestors will appear here.
+                    Price moves, new highs and lows, rating changes, earnings, slides, SEC
+                    reports, and followed superinvestors will appear here.
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
@@ -615,6 +738,8 @@ export function NotificationsPanelModal({
                       >
                         {item.kind === SUPERINVESTOR_ACTIVITY_KIND ? (
                           <SuperinvestorActivityNotificationCard item={item} />
+                        ) : isRatingAlertNotificationKind(item.kind) ? (
+                          <RatingAlertNotificationCard item={item} />
                         ) : isMarketAlertKind(item.kind) ? (
                           <MarketAlertNotificationCard item={item} />
                         ) : (
