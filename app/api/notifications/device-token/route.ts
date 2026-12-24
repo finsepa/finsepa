@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 
 import {
+  claimDevicePushToken,
   deleteDevicePushToken,
-  upsertDevicePushToken,
 } from "@/lib/notifications/device-push-tokens-store";
 import { requireAuthUserFromRequest, AuthRequiredError } from "@/lib/watchlist/api-auth";
 import { getSupabaseClientForRequest } from "@/lib/supabase/request-client";
@@ -17,7 +17,7 @@ function parsePlatform(raw: unknown): "ios" | "android" {
 
 export async function POST(request: Request) {
   try {
-    const user = await requireAuthUserFromRequest(request);
+    await requireAuthUserFromRequest(request);
     const supabase = await getSupabaseClientForRequest(request);
     const body = (await request.json()) as {
       token?: unknown;
@@ -28,8 +28,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid token" }, { status: 400 });
     }
 
-    await upsertDevicePushToken(supabase, {
-      userId: user.id,
+    // One owner per token: a fresh sign-in on a shared phone takes the token from earlier accounts.
+    await claimDevicePushToken(supabase, {
       token: body.token.trim().toLowerCase(),
       platform: parsePlatform(body.platform),
       environment: parseEnvironment(body.environment),

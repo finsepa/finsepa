@@ -7,7 +7,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { pickProcessEnv } from "@/lib/env/pick-process-env";
 import type { DevicePushTokenRow } from "@/lib/notifications/device-push-tokens-store";
-import { deleteDevicePushTokensByToken } from "@/lib/notifications/device-push-tokens-store";
+import {
+  deleteDevicePushTokenForOwner,
+  filterExclusivelyOwnedDevices,
+} from "@/lib/notifications/device-push-tokens-store";
 
 export type ApnsPushPayload = {
   title: string;
@@ -145,41 +148,69 @@ async function sendOneApns(
   });
 }
 
+function isDeadTokenResponse(result: { status: number; reason?: string }): boolean {
+  return result.status === 410 || result.reason === "Unregistered" || result.reason === "BadDeviceToken";
+}
+
+/** Whether APNs signing config is present (never exposes values). */
+export function apnsConfigStatus(): { configured: boolean; bundleId: string | null } {
+  const config = loadApnsConfig();
+  return { configured: Boolean(config), bundleId: config?.bundleId ?? null };
+}
+
 /**
- * Fan-out earnings alerts to registered iOS devices.
+ * Fan-out alerts to registered iOS devices the recipient exclusively owns: a token another account
+ * also holds is never sent (fails closed when ownership can't be read).
  * Soft-fails when APNs env is missing (local/dev without keys).
  */
 export async function sendEarningsApnsToDevices(
   admin: SupabaseClient,
   devices: readonly DevicePushTokenRow[],
   payload: ApnsPushPayload,
-): Promise<{ sent: number; failed: number; skipped: boolean }> {
+): Promise<{ sent: number; failed: number; skipped: boolean; blocked: number }> {
   const config = loadApnsConfig();
   if (!config) {
-    return { sent: 0, failed: 0, skipped: true };
+    return { sent: 0, failed: 0, skipped: true, blocked: 0 };
+  }
+
+  const ios = devices.filter((d) => d.platform === "ios");
+  let owned: DevicePushTokenRow[];
+  try {
+    owned = await filterExclusivelyOwnedDevices(admin, ios);
+  } catch {
+    return { sent: 0, failed: 0, skipped: true, blocked: ios.length };
   }
 
   let sent = 0;
   let failed = 0;
-  for (const device of devices) {
-    if (device.platform !== "ios") continue;
+  for (const device of owned) {
     const result = await sendOneApns(config, device, payload);
     if (result.ok) {
       sent += 1;
       continue;
     }
     failed += 1;
-    if (
-      result.status === 410 ||
-      result.reason === "Unregistered" ||
-      result.reason === "BadDeviceToken"
-    ) {
+    if (isDeadTokenResponse(result)) {
       try {
-        await deleteDevicePushTokensByToken(admin, device.token);
+        await deleteDevicePushTokenForOwner(admin, device);
       } catch {
         // ignore purge errors
       }
     }
   }
-  return { sent, failed, skipped: false };
+  return { sent, failed, skipped: false, blocked: ios.length - owned.length };
+}
+
+/**
+ * Exactly one APNs request to one device (operator test). No retries, no ownership purge; the
+ * caller verifies exclusive ownership first.
+ */
+export async function sendApnsToSingleDevice(
+  device: DevicePushTokenRow,
+  payload: ApnsPushPayload,
+): Promise<{ ok: boolean; status: number; reason?: string; skipped: boolean }> {
+  const config = loadApnsConfig();
+  if (!config || device.platform !== "ios") return { ok: false, status: 0, skipped: true };
+  const result = await sendOneApns(config, device, payload);
+  return { ...result, skipped: false };
 }

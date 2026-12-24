@@ -224,10 +224,16 @@ async function main() {
     }
 
     const tokensRes = await client.query(
-      `SELECT token, platform, environment, updated_at
-       FROM public.device_push_tokens
-       WHERE user_id = $1
-       ORDER BY updated_at DESC`,
+      // Only tokens no other account also holds (shared / stale sign-ins never receive this user's push).
+      `SELECT d.token, d.platform, d.environment, d.updated_at
+       FROM public.device_push_tokens d
+       WHERE d.user_id = $1
+         AND NOT EXISTS (
+           SELECT 1 FROM public.device_push_tokens o
+           WHERE o.token = d.token AND o.platform = d.platform
+             AND o.environment = d.environment AND o.user_id <> d.user_id
+         )
+       ORDER BY d.updated_at DESC`,
       [user.id],
     );
     const devices = tokensRes.rows;
