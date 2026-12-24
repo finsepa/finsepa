@@ -25,7 +25,7 @@ import { SuperinvestorActivityNotificationCard } from "@/components/layout/super
 import { MarketAlertNotificationCard } from "@/components/layout/market-alert-notification-card";
 import { RatingAlertNotificationCard } from "@/components/layout/rating-alert-notification-card";
 import { isMarketAlertKind } from "@/lib/notifications/market-alerts-model";
-import { isRatingAlertNotificationKind, ratingAlertHref } from "@/lib/notifications/rating-alert-model";
+import { isRatingAlertNotificationKind, ratingAlertNotificationHref } from "@/lib/notifications/rating-alert-model";
 import { Spinner } from "@/components/ui/spinner";
 import { PillSwitch } from "@/components/ui/pill-switch";
 import {
@@ -305,11 +305,7 @@ export function NotificationsPanelModal({
       if (isRatingAlertNotificationKind(item.kind)) {
         void markRead(item.id);
         onClose();
-        const href =
-          typeof item.href === "string" && item.href.trim()
-            ? item.href.trim()
-            : ratingAlertHref(item.ticker, typeof item.payload?.asOf === "string" ? item.payload.asOf : null);
-        router.push(href);
+        router.push(ratingAlertNotificationHref(item));
         return;
       }
       if (isMarketAlertKind(item.kind)) {

@@ -20,6 +20,7 @@ import {
 import {
   FREE_PLAN_CARD_FEATURES,
   PRO_PLAN_CARD_FEATURES,
+  type PlanCardFeature,
 } from "@/lib/account/plan-comparison";
 import {
   type BillingCycle,
@@ -80,22 +81,33 @@ function PlansBreadcrumbs() {
   );
 }
 
-function FeatureList({ features }: { features: readonly string[] }) {
+export function FeatureList({ features }: { features: readonly PlanCardFeature[] }) {
   return (
     <ul className="mt-6 flex flex-col gap-3">
-      {features.map((item) => (
-        <li key={item} className="flex min-h-5 items-center gap-2.5">
-          <Image
-            src="/icons/finsepa-pro-check.svg"
-            alt=""
-            width={20}
-            height={20}
-            className="h-5 w-5 shrink-0"
-            aria-hidden
-          />
-          <span className="text-[14px] leading-5 text-fg">{item}</span>
-        </li>
-      ))}
+      {features.map((item) => {
+        const title = typeof item === "string" ? item : item.title;
+        const description = typeof item === "string" ? null : item.description;
+        return (
+          <li key={title} className="flex min-h-5 items-start gap-2.5">
+            <Image
+              src="/icons/finsepa-pro-check.svg"
+              alt=""
+              width={20}
+              height={20}
+              className="h-5 w-5 shrink-0"
+              aria-hidden
+            />
+            {description ? (
+              <div className="min-w-0">
+                <span className="block text-[14px] leading-5 text-fg">{title}</span>
+                <span className="mt-0.5 block text-[12px] leading-4 text-fg-muted">{description}</span>
+              </div>
+            ) : (
+              <span className="min-w-0 text-[14px] leading-5 text-fg">{title}</span>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

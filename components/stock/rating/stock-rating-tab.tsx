@@ -1122,7 +1122,8 @@ function LockedRating({
         <p className="mt-3 text-[18px] font-semibold leading-7 text-fg">See {ticker}&apos;s rating with Pro</p>
         <p className="mt-1 max-w-md text-[14px] leading-[22px] text-fg-muted">
           A daily score across Business, Growth, Financial Health, Valuation and Technicals, with its full price-colored
-          history, Opportunity periods and plain-language drivers.
+          history, Opportunity periods and plain-language drivers. Pro also alerts you when ratings change for stocks
+          on your watchlist.
         </p>
         <Link
           href={PATH_ACCOUNT_PLANS}
@@ -1130,7 +1131,7 @@ function LockedRating({
         >
           Get Pro
         </Link>
-        <p className="mt-6 text-[13px] leading-5 text-fg-muted">Free on your plan — try a full rating:</p>
+        <p className="mt-6 text-[13px] leading-5 text-fg-muted">Your Free plan includes these sample ratings only:</p>
         <div className="mt-2">
           <SampleLinks samples={samples} sampleHref={sampleHref} />
         </div>

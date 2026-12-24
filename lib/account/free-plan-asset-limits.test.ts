@@ -19,6 +19,7 @@ import {
   FREE_MAX_WATCHLIST_ASSETS,
 } from "./plan-entitlements.ts";
 import { FREE_PLAN_CARD_FEATURES, PRO_PLAN_CARD_FEATURES } from "./plan-comparison.ts";
+import { PRO_PLAN_FEATURES } from "./pro-plan-features.ts";
 
 describe("Free plan asset entitlements", () => {
   it("exposes 15 holdings / 15 watchlist assets on Free and unlimited on Pro", () => {
@@ -37,6 +38,20 @@ describe("Free plan asset entitlements", () => {
     assert.ok(FREE_PLAN_CARD_FEATURES.some((f) => f === "1 manual portfolio"));
     assert.ok(FREE_PLAN_CARD_FEATURES.some((f) => f === "Up to 15 holdings"));
     assert.ok(PRO_PLAN_CARD_FEATURES.some((f) => f === "Unlimited holdings"));
+  });
+
+  it("keeps Rating out of Free and lists one Pro Stock ratings row with secondary description", () => {
+    const labelOf = (f: (typeof PRO_PLAN_CARD_FEATURES)[number]) => (typeof f === "string" ? f : f.title);
+    assert.ok(!FREE_PLAN_CARD_FEATURES.some((f) => /rating|alert/i.test(labelOf(f))), "no Rating or alerts on Free");
+    const ratingRows = PRO_PLAN_CARD_FEATURES.filter((f) => /rating/i.test(labelOf(f)));
+    assert.equal(ratingRows.length, 1);
+    assert.deepEqual(ratingRows[0], {
+      title: "Stock ratings",
+      description: "See ratings for covered stocks and get watchlist alerts.",
+    });
+    assert.ok(!PRO_PLAN_CARD_FEATURES.some((f) => /watchlist.*alert/i.test(labelOf(f))), "no separate rating alerts row");
+    assert.ok(PRO_PLAN_FEATURES.includes("Stock ratings"));
+    assert.ok(!PRO_PLAN_FEATURES.some((f) => /watchlist rating alert/i.test(f)));
   });
 });
 

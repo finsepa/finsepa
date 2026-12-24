@@ -33,6 +33,20 @@ export function ratingAlertHref(ticker: string, asOf?: string | null): string {
 }
 
 /**
+ * Where a rating feed item opens: its stored href when it's an in-app stock page, otherwise the
+ * Rating tab rebuilt from ticker and close (never an external or unrelated path).
+ */
+export function ratingAlertNotificationHref(item: {
+  ticker: string;
+  href?: string | null;
+  payload?: { asOf?: unknown } | null;
+}): string {
+  const stored = typeof item.href === "string" ? item.href.trim() : "";
+  if (/^\/stock\/[^/?#]+\?/.test(stored)) return stored;
+  return ratingAlertHref(item.ticker, typeof item.payload?.asOf === "string" ? item.payload.asOf : null);
+}
+
+/**
  * Buy & Strong Buy switch from stored columns: an explicit value wins; unset (null) inherits an
  * explicit Rating changes opt-out made before the switch existed, otherwise on.
  */

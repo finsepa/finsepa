@@ -10,4 +10,5 @@ export const PRO_PLAN_FEATURES = [
   "Watchlists & saved research",
   "AI-powered earnings summarized",
   "Superinvestors & public portfolios",
+  "Stock ratings",
 ] as const;

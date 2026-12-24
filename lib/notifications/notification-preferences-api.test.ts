@@ -6,7 +6,13 @@ import { test } from "node:test";
 
 import { parsePreferencesPatch, preferencesPatchDenial, preferencesResponse } from "./notification-preferences-api";
 import type { NotificationPreferences } from "./notification-preferences-store";
-import { buySignalsPinForPatch, effectiveBuySignals } from "./rating-alert-model";
+import {
+  buySignalsPinForPatch,
+  effectiveBuySignals,
+  isRatingAlertNotificationKind,
+  ratingAlertHref,
+  ratingAlertNotificationHref,
+} from "./rating-alert-model";
 
 const ALL_ON: NotificationPreferences = {
   earningsResultsEnabled: true,
@@ -99,4 +105,22 @@ test("gate keys are independent: Activity gate does not unlock Rating", () => {
   const mixed = { canUseActivityAlerts: true, canUseRatingAlerts: false };
   assert.equal(preferencesPatchDenial({ ratingChangesEnabled: true }, mixed)?.code, "RATING_ALERTS_PRO_REQUIRED");
   assert.equal(preferencesPatchDenial({ earningsResultsEnabled: false }, mixed), null);
+});
+
+test("rating notification routing: Rating tab deep link, stored href only when it's an in-app stock page", () => {
+  assert.equal(isRatingAlertNotificationKind("finsepa_rating"), true);
+  assert.equal(isRatingAlertNotificationKind("price_alert"), false);
+  assert.equal(ratingAlertHref("AAPL", "2026-12-22"), "/stock/AAPL?tab=rating&ratingDate=2026-12-22");
+  assert.equal(ratingAlertHref("BRK.B", null), "/stock/BRK.B?tab=rating");
+  assert.equal(ratingAlertHref("AAPL", "12/22/2026"), "/stock/AAPL?tab=rating");
+  const stored = "/stock/AAPL?tab=rating&ratingDate=2026-12-22";
+  assert.equal(ratingAlertNotificationHref({ ticker: "AAPL", href: stored }), stored);
+  for (const href of ["https://evil.example/stock/AAPL?tab=rating", "//evil.example/x", "/account/plans", "", null, "  "]) {
+    assert.equal(
+      ratingAlertNotificationHref({ ticker: "AAPL", href, payload: { asOf: "2026-12-22" } }),
+      "/stock/AAPL?tab=rating&ratingDate=2026-12-22",
+      String(href),
+    );
+  }
+  assert.equal(ratingAlertNotificationHref({ ticker: "AAPL", href: null, payload: { asOf: 20261222 } }), "/stock/AAPL?tab=rating");
 });

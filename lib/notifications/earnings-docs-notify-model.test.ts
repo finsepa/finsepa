@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import {
   EARNINGS_REPORTS_KIND,
@@ -9,7 +9,16 @@ import {
 } from "./earnings-docs-notify-model.ts";
 
 describe("detectNewlyAvailableEarningsDocs", () => {
+  const fixedNow = Date.parse("2026-09-11T12:00:00.000Z");
   const recent = "2026-09-10";
+
+  beforeEach(() => {
+    mock.timers.enable({ apis: ["Date"], now: fixedNow });
+  });
+
+  afterEach(() => {
+    mock.timers.reset();
+  });
 
   it("emits slides when presentation first appears for a recent report", () => {
     const events = detectNewlyAvailableEarningsDocs({
@@ -58,19 +67,25 @@ describe("detectNewlyAvailableEarningsDocs", () => {
     assert.equal(events.length, 0);
   });
 
-  it("skips historical report dates", () => {
+  it("covers fresh vs stale report date boundaries and skips historical dates", () => {
+    assert.equal(isRecentEarningsDocsReportDate("2026-09-10"), true);
+    assert.equal(isRecentEarningsDocsReportDate("2026-08-28"), true, "14 days old is still fresh");
+    assert.equal(isRecentEarningsDocsReportDate("2026-08-27"), false, "15 days old is stale");
     assert.equal(isRecentEarningsDocsReportDate("2022-01-15", "2026-09-11"), false);
-    const events = detectNewlyAvailableEarningsDocs({
-      ticker: "AAPL",
-      fiscalPeriodEndYmd: "2022-01-01",
-      reportDateYmd: "2022-01-15",
-      priorSlides: null,
-      nextSlides: "https://example.com/deck.pdf",
-      priorEightK: null,
-      nextEightK: null,
-      priorForm10: null,
-      nextForm10: null,
-    });
-    assert.equal(events.length, 0);
+
+    for (const staleDate of ["2026-08-27", "2022-01-15"]) {
+      const events = detectNewlyAvailableEarningsDocs({
+        ticker: "AAPL",
+        fiscalPeriodEndYmd: "2022-01-01",
+        reportDateYmd: staleDate,
+        priorSlides: null,
+        nextSlides: "https://example.com/deck.pdf",
+        priorEightK: null,
+        nextEightK: null,
+        priorForm10: null,
+        nextForm10: null,
+      });
+      assert.equal(events.length, 0, `expected no events for stale date ${staleDate}`);
+    }
   });
 });
