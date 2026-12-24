@@ -9,6 +9,8 @@ export const MARKET_SNAPSHOT_KEY = {
   indicesDerived: "indices_derived",
   /** Screener ETFs tab quotes — hot tier; cron-warmed + request-path single-flight backstop. */
   etfsTab: "etfs_tab",
+  /** Screener ETFs 1M / YTD inputs (EOD bars) — slow tier, cron-built only (request path never fans out). */
+  etfsDerived: "etfs_derived",
   /** Screener Currencies tab — EOD majors (slow tier; not US live quotes). */
   currenciesTab: "currencies_tab",
   /** Screener stocks tab index strip — hot tier, built during cron. */
@@ -33,6 +35,7 @@ export const MARKET_SNAPSHOT_INGEST_KEYS: readonly MarketSnapshotKey[] = [
   MARKET_SNAPSHOT_KEY.indicesTab,
   MARKET_SNAPSHOT_KEY.indicesDerived,
   MARKET_SNAPSHOT_KEY.etfsTab,
+  MARKET_SNAPSHOT_KEY.etfsDerived,
   MARKET_SNAPSHOT_KEY.currenciesTab,
 ];
 

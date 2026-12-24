@@ -22,7 +22,11 @@ import {
   buildMarketSnapshotHotPayloadsForIngest,
   buildMarketSnapshotSlowPayloadsForIngest,
 } from "@/lib/market/market-snapshot-ingest-sources";
-import { buildMarketSnapshotCryptoDerivedForIngest, buildMarketSnapshotEtfsTabForIngest } from "@/lib/market/simple-market-layer";
+import {
+  buildMarketSnapshotCryptoDerivedForIngest,
+  buildMarketSnapshotEtfsDerivedForIngest,
+  buildMarketSnapshotEtfsTabForIngest,
+} from "@/lib/market/simple-market-layer";
 import { getScreenerUsMarketCacheEpoch } from "@/lib/screener/screener-us-market-cache";
 import { buildMarketSnapshotIndexCardsForIngest } from "@/lib/screener/simple-index-cards";
 import { buildScreenerStocksSubtabSnapshotsForIngest } from "@/lib/screener/screener-stocks-subtab-snapshot-ingest";
@@ -284,6 +288,26 @@ export async function ingestMarketSnapshots(now: Date = new Date()): Promise<Mar
       const etfs = await buildMarketSnapshotEtfsTabForIngest();
       const res = await upsertMarketSnapshot(etfsTabKey, hotSeg, etfs);
       keys[etfsTabKey] = res.ok ? "ok" : res.reason;
+    }
+
+    // ETF 1M / YTD bars: own slow cadence (≤ once per session day), the only place 100 histories load.
+    const etfsDerivedKey = MARKET_SNAPSHOT_KEY.etfsDerived;
+    const etfsDerivedMaxAgeMs = epoch.mode === "frozen" ? FROZEN_INGEST_MAX_AGE_MS : LIVE_SLOW_INGEST_MAX_AGE_MS;
+    if (await marketSnapshotKeyIsFresh(etfsDerivedKey, slowSeg, etfsDerivedMaxAgeMs)) {
+      keys[etfsDerivedKey] = "ok";
+    } else if (
+      epoch.mode === "frozen" &&
+      (await retagRecentMarketSnapshotSegment(etfsDerivedKey, slowSeg, etfsDerivedMaxAgeMs))
+    ) {
+      keys[etfsDerivedKey] = "segment_retagged";
+    } else {
+      const derived = await buildMarketSnapshotEtfsDerivedForIngest();
+      if (Object.keys(derived).length > 0) {
+        const res = await upsertMarketSnapshot(etfsDerivedKey, slowSeg, derived);
+        keys[etfsDerivedKey] = res.ok ? "ok" : res.reason;
+      } else {
+        keys[etfsDerivedKey] = "empty";
+      }
     }
 
     const subtabSnapshotKeys = [

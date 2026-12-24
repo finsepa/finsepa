@@ -55,6 +55,7 @@ import {
   SCREENER_INDICES_PAGE_SIZE,
 } from "@/lib/screener/screener-markets-page-size";
 import { IndexCards } from "@/components/screener/index-cards";
+import { TopRatedStocksStrip } from "@/components/screener/top-rated-stocks-strip";
 import { MarketTabs, type MarketTab } from "@/components/screener/market-tabs";
 import { useRegisterMarketsTabHost } from "@/components/screener/markets-tab-host-context";
 import { UsMarketsSessionLabel } from "@/components/screener/us-markets-session-label";
@@ -94,6 +95,7 @@ import {
   StocksTableSkeleton,
 } from "@/components/markets/markets-skeletons";
 import { ScreenerPagination } from "@/components/ui/table-pagination";
+import { normalizeEtfTableRows } from "@/lib/screener/etf-table-row-values";
 import { topbarSquircleIconClass } from "@/components/design-system/topbar-control-classes";
 import { CryptoFearGreedCard } from "@/components/screener/crypto-fear-greed-card";
 import { CryptoLargestMoversCard } from "@/components/screener/crypto-largest-movers-card";
@@ -468,20 +470,36 @@ function CryptoTabBody({
   );
 }
 
-function EtfsTabBody({ etfsRows }: { etfsRows: EtfTableRow[] }) {
-  const equityLiveEnabled = useEquityScreenerLiveEnabled();
-  const equityLiveSymbols = useMemo(
-    () => etfsRows.map((r) => r.symbol).filter(Boolean),
-    [etfsRows],
+function EtfsTabBody({ etfsRows: rawEtfsRows }: { etfsRows: EtfTableRow[] }) {
+  // JSON tab payloads turn NaN into null — normalize so missing values stay "-" (never 0).
+  const etfsRows = useMemo(() => normalizeEtfTableRows(rawEtfsRows), [rawEtfsRows]);
+  const [etfsPage, setEtfsPage] = useState(1);
+  const pageSize = SCREENER_ETFS_PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(etfsRows.length / pageSize));
+  const safePage = Math.min(totalPages, Math.max(1, etfsPage));
+  const slice = useMemo(
+    () => etfsRows.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [etfsRows, safePage, pageSize],
   );
+  const equityLiveEnabled = useEquityScreenerLiveEnabled();
+  // Live overlay only for the visible page (shared cached quotes; not 100 symbols per visitor).
+  const equityLiveSymbols = useMemo(() => slice.map((r) => r.symbol).filter(Boolean), [slice]);
   const equityLiveQuotes = useEquityLiveQuotes(equityLiveEnabled, equityLiveSymbols);
-  const liveRows = useMemo(
-    () => overlayEquityValueRows(etfsRows, equityLiveEnabled ? equityLiveQuotes : null),
-    [etfsRows, equityLiveEnabled, equityLiveQuotes],
+  const liveSlice = useMemo(
+    () => overlayEquityValueRows(slice, equityLiveEnabled ? equityLiveQuotes : null),
+    [slice, equityLiveEnabled, equityLiveQuotes],
   );
   return (
     <div>
-      <EtfsTable initialRows={liveRows} />
+      <EtfsTable initialRows={liveSlice} rankOffset={(safePage - 1) * pageSize} />
+      {totalPages > 1 ? (
+        <ScreenerPagination
+          page={safePage}
+          totalPages={totalPages}
+          onPageChange={(p) => setEtfsPage(p)}
+          aria-label="ETFs list pages"
+        />
+      ) : null}
     </div>
   );
 }
@@ -1131,6 +1149,7 @@ export function MarketsSection({
             initialCards={activePayload.indexCards}
             marketCacheSegment={activePayload.companiesMarketCacheSegment}
           />
+          {!isStocksDrill ? <TopRatedStocksStrip /> : null}
           {!isStocksDrill ? (
             <div className="mb-5 min-w-0 w-full max-w-full max-md:mb-4">
               <ScreenerTabs active={displayStocksSubTab} onChange={setStocksSubTabWithUrl} />

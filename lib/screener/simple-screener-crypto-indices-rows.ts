@@ -18,6 +18,7 @@ import { sortCryptoMetasByMarketCap } from "@/lib/screener/crypto-mcap-sort";
 import type { EtfTableRow, ScreenerEtfMeta } from "@/lib/screener/screener-etfs-universe";
 import { SCREENER_INDICES_10 } from "@/lib/screener/screener-indices-universe";
 import type { SimpleEtfsDerived } from "@/lib/market/simple-market-layer";
+import { buildEtfTableRow } from "@/lib/screener/etf-table-row-values";
 
 export { cryptoMarketCapSortKey, sortCryptoMetasByMarketCap } from "@/lib/screener/crypto-mcap-sort";
 
@@ -132,17 +133,15 @@ export function etfsTableRowsFromSimpleLayers(
   derived: SimpleEtfsDerived,
   metas: readonly ScreenerEtfMeta[],
 ): EtfTableRow[] {
+  // Missing quote / bars → NaN / null ("-" in UI, `null` over JSON); never a fake 0.
   return metas.map(({ name, ticker, refund1dP, refund1mP, refundYtdP, adjustedClose }) => {
     const tk = ticker.trim().toUpperCase();
-    const q = etfQuoteForTicker(data, tk);
-    const d = derived[tk];
-    return {
+    return buildEtfTableRow({
+      ticker: tk,
       name,
-      symbol: tk,
-      value: q?.price ?? adjustedClose ?? Number.NaN,
-      change1D: q?.changePercent1D ?? refund1dP ?? Number.NaN,
-      change1M: d?.changePercent1M ?? refund1mP ?? null,
-      changeYTD: d?.changePercentYTD ?? refundYtdP ?? null,
-    };
+      quote: etfQuoteForTicker(data, tk),
+      derived: derived[tk],
+      meta: { adjustedClose, refund1dP, refund1mP, refundYtdP },
+    });
   });
 }

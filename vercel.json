@@ -125,6 +125,10 @@
       "schedule": "45 * * * *"
     },
     {
+      "path": "/api/cron/finsepa-rating-top-rated",
+      "schedule": "35 * * * *"
+    },
+    {
       "path": "/api/cron/finsepa-rating-alerts",
       "schedule": "55 * * * *"
     }

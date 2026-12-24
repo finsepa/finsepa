@@ -19,8 +19,8 @@ import { screenerMarketTabSegmentHint } from "@/lib/screener/screener-market-tab
 
 export { screenerMarketTabSegmentHint } from "@/lib/screener/screener-market-tab-segment-hint";
 
-/** v7: crypto market-tab embeds mover rows (drop client pageSize=100 fetch). */
-const STORAGE_KEY = "finsepa:screener:market-tabs:v8-mcap-lru";
+/** v7: crypto market-tab embeds mover rows (drop client pageSize=100 fetch). v9: ETFs top 100. */
+const STORAGE_KEY = "finsepa:screener:market-tabs:v9-etfs-top100";
 
 const inflight = new Map<string, Promise<ScreenerPagePayload>>();
 

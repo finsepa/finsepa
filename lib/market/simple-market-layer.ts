@@ -40,9 +40,11 @@ import {
   SCREENER_EOD_DERIVED_STOCK_CONCURRENCY,
 } from "@/lib/screener/screener-scale-config";
 import { TOP10_TICKERS, type Top10Ticker } from "@/lib/screener/top10-config";
-import { getScreenerEtfsTop20, screenerEtfTickers } from "@/lib/screener/screener-etfs-universe";
+import { getScreenerEtfsTop, screenerEtfTickers } from "@/lib/screener/screener-etfs-universe";
+import { etfsTabCoversUniverse, resolveEtfsDerivedForRequest } from "@/lib/screener/screener-etfs-universe-model";
+import { readScreenerEodBarsSnapshotsBatch } from "@/lib/screener/screener-eod-bars-snapshot";
 import { SCREENER_INDEX_SYMBOLS } from "@/lib/screener/screener-indices-universe";
-import { toEodhdUsSymbol } from "@/lib/market/eodhd-symbol";
+import { toEodhdSymbol, toEodhdUsSymbol } from "@/lib/market/eodhd-symbol";
 import { runWithConcurrencyLimit } from "@/lib/utils/run-with-concurrency-limit";
 import { MARKET_SNAPSHOT_KEY } from "@/lib/market/market-snapshot-keys";
 import { readMarketSnapshot, readMarketSnapshotSlow } from "@/lib/market/market-snapshot-store";
@@ -526,7 +528,7 @@ async function loadSimpleMarketDataIndicesTabUncached(): Promise<SimpleMarketDat
 
 /** ETFs tab: live quotes for top ETF tickers only. */
 async function loadSimpleMarketDataEtfsTabUncached(): Promise<SimpleMarketData> {
-  const metas = await getScreenerEtfsTop20();
+  const metas = await getScreenerEtfsTop();
   const etfTickers = screenerEtfTickers(metas);
   return loadSimpleMarketDataBatch({
     includeTop10Stocks: false,
@@ -705,15 +707,24 @@ export async function getSimpleMarketDataIndicesTab(): Promise<SimpleMarketData>
 }
 
 export async function getSimpleMarketDataEtfsTab(): Promise<SimpleMarketData> {
-  const snap = await readMarketSnapshot<SimpleMarketData>(MARKET_SNAPSHOT_KEY.etfsTab);
-  if (snap) return snap;
+  const [snap, metas] = await Promise.all([
+    readMarketSnapshot<SimpleMarketData>(MARKET_SNAPSHOT_KEY.etfsTab),
+    getScreenerEtfsTop(),
+  ]);
+  const universe = screenerEtfTickers(metas);
+  // Hub built for an older universe (e.g. the pre-expansion 20 rows) → one single-flight rebuild.
+  if (snap && etfsTabCoversUniverse(snap, universe)) return snap;
   return rebuildMarketSnapshotBlobSingleFlight<SimpleMarketData>({
     key: MARKET_SNAPSHOT_KEY.etfsTab,
     tier: "hot",
     loadUncached: () =>
-      withScreenerUsMarketCache("simple-market-data-v2-etfs-tab-session", () => loadSimpleMarketDataEtfsTabUncached()),
-    emptyFallback: () => buildEmptyMarketData(),
-    isUsable: (d) => !!d && Object.keys(d.extraScreenerStocks ?? {}).length > 0,
+      withScreenerUsMarketCache(
+        "simple-market-data-v3-etfs-tab-session",
+        () => loadSimpleMarketDataEtfsTabUncached(),
+        [universe.join(",")],
+      ),
+    emptyFallback: () => snap ?? buildEmptyMarketData(),
+    isUsable: (d) => etfsTabCoversUniverse(d, universe),
   });
 }
 
@@ -1093,7 +1104,7 @@ export async function getSimpleIndicesDerived(): Promise<SimpleIndicesDerived> {
 }
 
 async function loadSimpleEtfsDerivedUncached(): Promise<SimpleEtfsDerived> {
-  const metas = await getScreenerEtfsTop20();
+  const metas = await getScreenerEtfsTop();
   const tickers = screenerEtfTickers(metas);
   if (!tickers.length) return {};
 
@@ -1104,14 +1115,48 @@ async function loadSimpleEtfsDerivedUncached(): Promise<SimpleEtfsDerived> {
   const out: SimpleEtfsDerived = {};
   tickers.forEach((tk, i) => {
     const raw = barsList[i];
-    const bars = Array.isArray(raw) ? raw : [];
-    out[tk] = barsToCryptoDerived(bars);
+    // No bars → leave the ticker out (request path then uses bar snapshots / screener returns).
+    if (!Array.isArray(raw) || raw.length === 0) return;
+    out[tk] = barsToCryptoDerived(raw);
   });
   return out;
 }
 
+/**
+ * Request path (SSR / API): cron-built `etfs_derived` blob → batched per-symbol EOD bar snapshots for
+ * gaps → screener returns in the row builder. Never fetches 100 histories on a UI cold miss; the full
+ * provider build runs only in {@link buildMarketSnapshotEtfsDerivedForIngest}.
+ */
 export async function getSimpleEtfsDerived(): Promise<SimpleEtfsDerived> {
-  return withScreenerUsMarketCache("simple-etfs-derived-v2-session", () => loadSimpleEtfsDerivedUncached());
+  const universe = screenerEtfTickers(await getScreenerEtfsTop());
+  if (!universe.length) return {};
+  return withScreenerUsMarketCache(
+    "simple-etfs-derived-v4-snapshot-only",
+    async () => {
+      const symbolByTicker = new Map(universe.map((t) => [t, toEodhdSymbol(toEodhdUsSymbol(t))] as const));
+      const { derived } = await resolveEtfsDerivedForRequest<CryptoDerivedSlice, EodhdDailyBar[]>({
+        universe,
+        readBlob: () => readMarketSnapshotSlow<SimpleEtfsDerived>(MARKET_SNAPSHOT_KEY.etfsDerived),
+        readBarSnapshots: async (tickers) => {
+          const bySymbol = await readScreenerEodBarsSnapshotsBatch(tickers.map((t) => symbolByTicker.get(t) ?? t));
+          const out = new Map<string, EodhdDailyBar[]>();
+          for (const t of tickers) {
+            const bars = bySymbol.get(symbolByTicker.get(t) ?? t);
+            if (bars?.length) out.set(t, bars);
+          }
+          return out;
+        },
+        toDerived: (bars) => barsToCryptoDerived(bars),
+      });
+      return derived;
+    },
+    [universe.join(",")],
+  );
+}
+
+/** Cron: full per-symbol EOD build (shared bar snapshots first, provider only on their miss). */
+export async function buildMarketSnapshotEtfsDerivedForIngest(): Promise<SimpleEtfsDerived> {
+  return loadSimpleEtfsDerivedUncached();
 }
 
 // --- Cron ingest (EODHD → Supabase; bypasses snapshot reads above) ---

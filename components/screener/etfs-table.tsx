@@ -21,12 +21,8 @@ import { WatchlistStarToggle } from "@/components/watchlist/watchlist-star-butto
 import type { EtfTableRow } from "@/lib/screener/screener-etfs-universe";
 import { SCREENER_ETFS_PAGE_SIZE } from "@/lib/screener/screener-markets-page-size";
 import { useWatchlist } from "@/lib/watchlist/use-watchlist-client";
+import { formatEtfPriceCell as formatValue } from "@/lib/screener/etf-table-row-values";
 import { cn } from "@/lib/utils";
-
-function formatValue(v: number): string {
-  if (!Number.isFinite(v)) return "-";
-  return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
 
 function ChangeCell({ value }: { value: number | null }) {
   return <ChangePct value={value} />;

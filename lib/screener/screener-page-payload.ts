@@ -3,7 +3,7 @@ import "server-only";
 import { getScreenerUsMarketCacheEpoch, withScreenerUsMarketCache } from "@/lib/screener/screener-us-market-cache";
 import { marketSnapshotSlowSegment } from "@/lib/market/market-snapshot-store";
 import type { ScreenerTableRow } from "@/lib/screener/screener-static";
-import { getScreenerEtfsTop20 } from "@/lib/screener/screener-etfs-universe";
+import { getScreenerEtfsTop } from "@/lib/screener/screener-etfs-universe";
 import { getScreenerCurrenciesMajorsRows } from "@/lib/screener/screener-currencies-rows";
 import type { EodhdRealtimePayload } from "@/lib/market/eodhd-realtime";
 import type { SimpleMarketData, SimpleMarketDatum, SimpleScreenerDerived } from "@/lib/market/simple-market-layer";
@@ -456,7 +456,7 @@ export async function buildScreenerPagePayload(
   }
   if (market === "etfs") {
     const [metas, data, etfsDerived] = await Promise.all([
-      getScreenerEtfsTop20(),
+      getScreenerEtfsTop(),
       getSimpleMarketDataEtfsTab(),
       getSimpleEtfsDerived(),
     ]);
@@ -575,7 +575,8 @@ export async function buildScreenerMarketTabApiResponse(
   if (market === "currencies") {
     return buildScreenerPagePayload(market, opts);
   }
-  const listKey = market === "stocks" ? stocksMarketTabCacheKey(opts) : market;
+  // `etfs:top100`: a cached pre-expansion 20-row ETFs payload must never be served again.
+  const listKey = market === "stocks" ? stocksMarketTabCacheKey(opts) : market === "etfs" ? "etfs:top100" : market;
   return withUsMarketCacheUnlessEmpty(
     "screener-market-tab-payload-v8-no-empty",
     () => buildScreenerPagePayload(market, opts),

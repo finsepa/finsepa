@@ -1,6 +1,6 @@
 import "server-only";
 
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -22,6 +22,7 @@ import {
   listRatingTickers,
   loadProviderManifest,
   loadRatingIndex,
+  loadRatingManifest,
   loadRatingOverlay,
   loadRatingPayload,
   loadRatingPayloadWithHistory,
@@ -32,6 +33,19 @@ import {
   writeRatingIndex,
   type RatingIndex,
 } from "@/lib/finsepa-rating/store.server";
+import {
+  isTopRatedBuildProgress,
+  isTopRatedSummary,
+  runTopRatedBuildStep,
+  TOP_RATED_BUILD_REL,
+  TOP_RATED_SUMMARY_REL,
+  topRatedBuildDecision,
+  topRatedCoverageGuard,
+  topRatedPublishGuard,
+  topRatedRefusalActive,
+  type TopRatedBuildDecision,
+  type TopRatedGuardReason,
+} from "@/lib/finsepa-rating/top-rated";
 import type { RatingFullPayload } from "@/lib/finsepa-rating/types";
 
 const MANIFESTS = ["manifest.json", "provider/manifest.json", "supplement/manifest.json"];
@@ -215,5 +229,117 @@ export async function runStoragePreviewGeneration(now = new Date(), deadlineAt?:
       if (generated.length) writeRatingIndex({ ...index, builtAt: now.toISOString() });
     }
     return out;
+  });
+}
+
+// ── Top rated summary (Explore) ──────────────────────────────────────────────────────────────
+
+function readMirrorJson(rel: string): unknown {
+  const file = path.join(ratingDataDir(), rel);
+  if (!existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeMirrorJson(rel: string, value: unknown): void {
+  const file = path.join(ratingDataDir(), rel);
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value));
+  renameSync(tmp, file);
+}
+
+type TopRatedCounts = { target: string; processed: number; scanned: number; missing: number; total: number; stored: number };
+
+export type TopRatedRefreshOutcome =
+  | { status: Exclude<TopRatedBuildDecision, "build">; target: string }
+  | { status: "guarded"; reason: TopRatedGuardReason; target: string; counts?: TopRatedCounts }
+  | ({ status: "progress" | "published"; asOf?: string | null } & TopRatedCounts);
+
+/**
+ * Rebuilds `index/top-rated.json` once per completed session from the same payloads the Rating API
+ * serves (records + daily overlays from storage, no provider call), resuming across runs. Payload
+ * objects are pulled a batch at a time and dropped from the mirror after scoring. Writes only the
+ * summary and its progress object; a guarded build (missing / truncated coverage, unreadable
+ * payloads, empty or out-of-date scores) leaves the published summary untouched.
+ */
+export async function runStorageTopRatedRefresh(
+  now = new Date(),
+  deadlineAt = Date.now() + 200_000,
+  deps: { payload?: (ticker: string) => RatingFullPayload | null } = {},
+): Promise<StorageJobOutcome<TopRatedRefreshOutcome>> {
+  const { latestCompletedSession } = await import("@/lib/finsepa-rating/sessions");
+  const target = latestCompletedSession(now);
+  // Cheap pre-check (one small object) so idle hours never take the jobs lock.
+  await pullRatingObjects([TOP_RATED_SUMMARY_REL], { fresh: true });
+  const published = readMirrorJson(TOP_RATED_SUMMARY_REL);
+  if (isTopRatedSummary(published) && published.session && published.session >= target) {
+    return { status: "done", outcome: { status: "up_to_date", target }, pushed: 0, ms: 0 };
+  }
+  return asWriter(20 * 60_000, async (): Promise<TopRatedRefreshOutcome> => {
+    await pullRatingObjects([...MANIFESTS, "index/ratings.json", TOP_RATED_SUMMARY_REL, TOP_RATED_BUILD_REL], { fresh: true });
+    const index = indexOrThrow();
+    const summary = readMirrorJson(TOP_RATED_SUMMARY_REL);
+    const tickers = listRatingTickers().filter((t) => index.tickers[t]);
+    const coverage = topRatedCoverageGuard({
+      manifestsPresent: !!loadRatingManifest() && !!loadProviderManifest(),
+      covered: tickers.length,
+      indexed: Object.keys(index.tickers).length,
+    });
+    if (coverage) {
+      console.warn(`[finsepa-rating] top-rated guarded ${coverage} (covered ${tickers.length})`);
+      return { status: "guarded", reason: coverage, target };
+    }
+    const behind = tickers.filter((t) => (index.tickers[t]![4] ?? index.tickers[t]![0]) < target).length;
+    const decision = topRatedBuildDecision({
+      summarySession: isTopRatedSummary(summary) ? summary.session : null,
+      target,
+      behind,
+      total: tickers.length,
+    });
+    if (decision !== "build") return { status: decision, target };
+    const saved = readMirrorJson(TOP_RATED_BUILD_REL);
+    const savedProgress = isTopRatedBuildProgress(saved) ? saved : null;
+    if (topRatedRefusalActive(savedProgress, target, now)) {
+      return { status: "guarded", reason: savedProgress!.refused!.reason, target };
+    }
+    const mirror = ratingMirrorDir();
+    const step = await runTopRatedBuildStep({
+      tickers,
+      progress: savedProgress,
+      session: target,
+      now,
+      deadlineAt,
+      prepare: (batch) => pullRatingObjects(batch.flatMap((t) => payloadObjects(t, false)), { fresh: true, concurrency: 16 }),
+      release: (batch) => {
+        for (const rel of batch.flatMap((t) => payloadObjects(t, false))) rmSync(path.join(mirror, rel), { force: true });
+      },
+      payload: deps.payload ?? ((t) => loadRatingPayload(t)),
+    });
+    const counts: TopRatedCounts = {
+      target,
+      processed: step.processed,
+      scanned: step.progress.scanned,
+      missing: step.progress.missing,
+      total: step.total,
+      stored: Object.keys(step.progress.rows).length,
+    };
+    if (!step.summary) {
+      writeMirrorJson(TOP_RATED_BUILD_REL, step.progress);
+      return { status: "progress", ...counts };
+    }
+    const refused = topRatedPublishGuard(step.summary, { total: step.total, missing: step.progress.missing, target });
+    if (refused) {
+      console.warn(`[finsepa-rating] top-rated guarded ${refused} ${JSON.stringify(counts)}`);
+      writeMirrorJson(TOP_RATED_BUILD_REL, { ...step.progress, rows: {}, refused: { reason: refused, at: now.toISOString() } });
+      return { status: "guarded", reason: refused, target, counts };
+    }
+    rmSync(path.join(mirror, TOP_RATED_BUILD_REL), { force: true });
+    await deleteRatingObjects([TOP_RATED_BUILD_REL]);
+    writeMirrorJson(TOP_RATED_SUMMARY_REL, step.summary);
+    return { status: "published", asOf: step.summary.asOf, ...counts };
   });
 }

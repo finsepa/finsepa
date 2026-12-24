@@ -378,7 +378,8 @@ async function fetchEodhdScreenerPageEtfSector(limit: number, offset: number): P
 
 async function fetchEodhdTopEtfsUncached(limit: number): Promise<EodhdTopUniverseRow[]> {
   const key = getEodhdApiKey();
-  const cap = Math.max(1, Math.min(20, Math.trunc(limit)));
+  /** EODHD screener `limit` max is 100 → the whole ETFs universe is one sector page in the common case. */
+  const cap = Math.max(1, Math.min(100, Math.trunc(limit)));
   if (!key) return [];
 
   const sectorPage = await fetchEodhdScreenerPageEtfSector(cap, 0);
@@ -427,12 +428,12 @@ async function fetchEodhdTopEtfsUncached(limit: number): Promise<EodhdTopUnivers
   return out.slice(0, cap);
 }
 
-const fetchEodhdTopEtfsCached = unstable_cache(fetchEodhdTopEtfsUncached, ["eodhd-screener-top-etfs-v2-sector"], {
+const fetchEodhdTopEtfsCached = unstable_cache(fetchEodhdTopEtfsUncached, ["eodhd-screener-top-etfs-v3-top100"], {
   revalidate: REVALIDATE_STATIC,
 });
 
 /** Top US ETFs by screener market cap (for Screener → ETFs tab). */
-export async function fetchEodhdTopEtfsByMarketCap(limit = 20): Promise<EodhdTopUniverseRow[]> {
+export async function fetchEodhdTopEtfsByMarketCap(limit = 100): Promise<EodhdTopUniverseRow[]> {
   return fetchEodhdTopEtfsCached(limit);
 }
 
