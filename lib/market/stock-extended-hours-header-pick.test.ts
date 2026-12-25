@@ -136,7 +136,7 @@ describe("isLiveExtendedHoursPrint", () => {
     assert.equal(
       isLiveExtendedHoursPrint({
         session: "pre",
-        timeSec: nyWallSec("2026-12-12", 5, 0),
+        timeSec: nyWallSec("2026-12-14", 5, 0),
         calendarCloseTs: close,
       }),
       true,
