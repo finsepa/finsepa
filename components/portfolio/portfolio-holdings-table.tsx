@@ -24,7 +24,6 @@ import {
 import { AllocationBarValue } from "@/components/portfolio/allocation-weight-pie";
 import { HoldingRowActionsMenu } from "@/components/portfolio/holding-row-actions-menu";
 import { ChangeCaretIcon } from "@/components/screener/change-pct";
-import { displayLogoUrlForPortfolioSymbol } from "@/lib/portfolio/portfolio-asset-display-logo";
 import { RemoveAssetModal } from "@/components/portfolio/remove-asset-modal";
 import { PortfolioAssetPositionModal } from "@/components/portfolio/portfolio-asset-position-modal";
 import { usePortfolioWorkspace } from "@/components/portfolio/portfolio-workspace-context";
@@ -32,10 +31,7 @@ import {
   formatPortfolioSessionLabel,
   usePortfolioPendingMarks,
 } from "@/components/portfolio/portfolio-pending-marks";
-import {
-  portfolioHoldingAssetHref,
-  type PortfolioHoldingAssetLinkTab,
-} from "@/lib/crypto/crypto-picker-universe";
+import type { PortfolioHoldingAssetLinkTab } from "@/lib/crypto/crypto-picker-universe";
 import {
   portfolioAssetSymbolCaption,
   portfolioSharesUnitTicker,
@@ -45,6 +41,12 @@ import { cumulativeRealizedGainUsdForAsset } from "@/lib/portfolio/realized-pnl-
 import { cryptoRouteBase } from "@/lib/crypto/crypto-symbol-base";
 import { isSupportedCryptoAssetSymbol } from "@/lib/crypto/crypto-logo-url";
 import { formatPortfolioUsdPerUnit } from "@/lib/portfolio/format-portfolio-usd-unit";
+import {
+  portfolioHoldingDisplayLogoUrl,
+  portfolioHoldingRouteHref,
+  portfolioHoldingRouteKey,
+  portfolioHoldingRouteKind,
+} from "@/lib/portfolio/portfolio-holding-route-kind";
 import {
   portfolioHoldingDisplayName,
   usePortfolioHoldingDisplayNames,
@@ -447,8 +449,8 @@ function PortfolioHoldingsTableInner({
         transactions={transactions}
         companyName={positionHolding ? portfolioHoldingDisplayName(positionHolding, resolvedCompanyNames) : ""}
         caption={positionHolding ? portfolioAssetSymbolCaption(positionHolding.symbol) : ""}
-        logoUrl={positionHolding ? displayLogoUrlForPortfolioSymbol(positionHolding.symbol) : ""}
-        assetHref={positionHolding ? portfolioHoldingAssetHref(positionHolding.symbol) : null}
+        logoUrl={positionHolding ? portfolioHoldingDisplayLogoUrl(positionHolding) : ""}
+        assetHref={positionHolding ? portfolioHoldingRouteHref(positionHolding) : null}
         onClose={closePositionModal}
       />
       <div className={cn("w-full max-md:pb-4 sm:pb-2", className)}>
@@ -457,8 +459,8 @@ function PortfolioHoldingsTableInner({
           {sorted.map(({ holding: h, retUsd }) => {
             const unrealizedUsd = retUsd;
             const unrealizedPct = h.costBasis > 0 ? (unrealizedUsd / h.costBasis) * 100 : 0;
-            const assetHref = portfolioHoldingAssetHref(h.symbol, { tab: assetLinkTab });
-            const logo = displayLogoUrlForPortfolioSymbol(h.symbol);
+            const assetHref = portfolioHoldingRouteHref(h, { tab: assetLinkTab });
+            const logo = portfolioHoldingDisplayLogoUrl(h);
             const caption = portfolioAssetSymbolCaption(h.symbol);
             const companyName = portfolioHoldingDisplayName(h, resolvedCompanyNames);
 
@@ -606,15 +608,17 @@ function PortfolioHoldingsTableInner({
             </div>
 
             {sorted.map(({ holding: h, retUsd, weightPct }) => {
-              const cryptoKey = cryptoRouteBase(h.symbol);
-              const assetKind: "stock" | "crypto" =
-                isSupportedCryptoAssetSymbol(cryptoKey) ? "crypto" : "stock";
-              const realizedUsd = cumulativeRealizedGainUsdForAsset(transactions, cryptoKey, assetKind);
+              const assetKind = portfolioHoldingRouteKind(h);
+              const realizedUsd = cumulativeRealizedGainUsdForAsset(
+                transactions,
+                portfolioHoldingRouteKey(h),
+                assetKind,
+              );
               const unrealizedUsd = retUsd;
               const unrealizedPct = h.costBasis > 0 ? (unrealizedUsd / h.costBasis) * 100 : 0;
               const totalUsd = unrealizedUsd + realizedUsd;
-              const assetHref = portfolioHoldingAssetHref(h.symbol, { tab: assetLinkTab });
-              const logo = displayLogoUrlForPortfolioSymbol(h.symbol);
+              const assetHref = portfolioHoldingRouteHref(h, { tab: assetLinkTab });
+              const logo = portfolioHoldingDisplayLogoUrl(h);
               const caption = portfolioAssetSymbolCaption(h.symbol);
               const companyName = portfolioHoldingDisplayName(h, resolvedCompanyNames);
 

@@ -3,7 +3,12 @@ import { NextResponse } from "next/server";
 
 import { getSubscriptionGateContext } from "@/lib/account/subscription-gate";
 import { avatarUrlFromUser, displayNameFromUser } from "@/lib/auth/user-display";
-import { enrichPublicListingCardMetricsLive } from "@/lib/portfolio/public-listing-metrics-server";
+import { CACHE_CONTROL_PRIVATE_NO_STORE } from "@/lib/data/cache-policy";
+import {
+  loadPublicListingBooks,
+  PublicListingSourceUnavailableError,
+  publicListingPayload,
+} from "@/lib/portfolio/public-listing-live-source.server";
 import { sanitizePublicListingSnapshot } from "@/lib/portfolio/public-listing-snapshot";
 import { requireAuthUserFromRequest, AuthRequiredError } from "@/lib/watchlist/api-auth";
 import { getSupabaseClientForRequest } from "@/lib/supabase/request-client";
@@ -20,6 +25,8 @@ const NUMERIC_METRIC_KEYS = [
   /** Trailing 1Y Modified Dietz % (Retail directory / Managers parity). */
   "return1YPct",
 ] as const;
+
+const NO_STORE = { "Cache-Control": CACHE_CONTROL_PRIVATE_NO_STORE };
 
 /** Persists allowed keys only for `metrics` jsonb (numbers + owner + top symbols). */
 function sanitizeMetrics(input: unknown): Record<string, unknown> {
@@ -64,45 +71,44 @@ function ownerFieldsForListingMetrics(user: User): { ownerDisplayName: string; o
   return ownerAvatarUrl ? { ownerDisplayName, ownerAvatarUrl } : { ownerDisplayName };
 }
 
-/** Community directory: all published snapshots (authenticated users).
+/** Community directory: every shared portfolio, read from the owner's current ledger.
+ * Revoked (Private/deleted/demo) and unverifiable (malformed workspace) listings are omitted;
+ * 503 when sources cannot be read at all (never stored copies).
  * Auth: Bearer or cookie via `requireAuthUserFromRequest` (native iOS clients).
  */
 export async function GET(request: Request) {
   try {
     await requireAuthUserFromRequest(request);
-    const supabase = await getSupabaseClientForRequest(request);
 
-    const { data, error } = await supabase
-      .from("public_portfolio_listings")
-      .select("id, display_name, metrics, updated_at")
-      .order("updated_at", { ascending: false });
+    const entries = await loadPublicListingBooks({});
+    const listings = (
+      await Promise.all(
+        entries.map(async ({ row, book }) => {
+          if (book.status !== "live") return null;
+          const payload: Partial<Awaited<ReturnType<typeof publicListingPayload>>> =
+            await publicListingPayload(row, book, { includeSnapshotInMetrics: true });
+          delete payload.holdings;
+          return { ...payload, metricsReady: true };
+        }),
+      )
+    )
+      .filter((x) => x != null)
+      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 
-    if (error) {
-      console.error("[portfolios/listings GET]", error.message);
-      return NextResponse.json({ listings: [] as const, warning: "db_unavailable" as const });
-    }
-
-    const listings = await Promise.all(
-      (data ?? []).map(async (row) => {
-        const rawMetrics = (row.metrics ?? {}) as Record<string, unknown>;
-        const { metrics, ready } = await enrichPublicListingCardMetricsLive(rawMetrics);
-        return {
-          id: row.id as string,
-          name: row.display_name as string,
-          metrics,
-          metricsReady: ready,
-          updatedAt: typeof row.updated_at === "string" ? row.updated_at : null,
-        };
-      }),
-    );
-
-    return NextResponse.json({ listings });
+    return NextResponse.json({ listings }, { headers: NO_STORE });
   } catch (e) {
     if (e instanceof AuthRequiredError) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    if (e instanceof PublicListingSourceUnavailableError) {
+      console.error("[portfolios/listings GET]", e.message);
+      return NextResponse.json(
+        { listings: [] as const, warning: "source_unavailable" as const, code: "SOURCE_UNAVAILABLE" },
+        { status: 503, headers: { ...NO_STORE, "Retry-After": "30" } },
+      );
+    }
     const message = e instanceof Error ? e.message : "Server error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status: 500, headers: NO_STORE });
   }
 }
 

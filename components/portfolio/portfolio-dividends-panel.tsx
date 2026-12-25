@@ -385,7 +385,7 @@ function PortfolioDividendsPanelInner({
       return;
     }
 
-    const loadKey = publicListingId ? `listing:${publicListingId}` : holdingsKey;
+    const loadKey = publicListingId ? `listing:${publicListingId}:${holdingsKey}` : holdingsKey;
     if (loadKey === lastLoadKeyRef.current && lastLoadStateRef.current === "done") {
       setLoading(false);
       return;
@@ -426,7 +426,7 @@ function PortfolioDividendsPanelInner({
           publicListingId ?
             await fetch(
               `/api/portfolios/listings/${encodeURIComponent(publicListingId)}/dividends-schedule`,
-              { credentials: "include", cache: "default" },
+              { credentials: "include", cache: "no-store" },
             )
           : await fetch("/api/portfolio/dividends-schedule", {
               method: "POST",

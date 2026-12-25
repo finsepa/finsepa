@@ -8,8 +8,10 @@ import type { PortfolioHolding, PortfolioTransaction } from "@/components/portfo
 import { CompanyLogo } from "@/components/screener/company-logo";
 import { AppModalOverlay } from "@/components/ui/app-modal-overlay";
 import { AppModalCloseButton, AppModalShell } from "@/components/ui/app-modal-shell";
-import { isSupportedCryptoAssetSymbol } from "@/lib/crypto/crypto-logo-url";
-import { cryptoRouteBase } from "@/lib/crypto/crypto-symbol-base";
+import {
+  portfolioHoldingRouteKey,
+  portfolioHoldingRouteKind,
+} from "@/lib/portfolio/portfolio-holding-route-kind";
 
 export function PortfolioAssetPositionModal({
   holding,
@@ -42,9 +44,8 @@ export function PortfolioAssetPositionModal({
 
   if (!holding) return null;
 
-  const cryptoKey = cryptoRouteBase(holding.symbol);
-  const assetKind: "stock" | "crypto" = isSupportedCryptoAssetSymbol(cryptoKey) ? "crypto" : "stock";
-  const routeKey = assetKind === "crypto" ? cryptoKey : holding.symbol.trim().toUpperCase();
+  const assetKind = portfolioHoldingRouteKind(holding);
+  const routeKey = portfolioHoldingRouteKey(holding);
 
   const titleInner = (
     <>

@@ -50,23 +50,122 @@ function isTransactionRow(v: unknown): v is PortfolioTransaction {
   );
 }
 
+/**
+ * Only fields a viewer may see. Everything else on a ledger row (notes, holdingId, createdAt,
+ * source/provider, external* broker ids, import/sync stamps, currency) is never persisted or served.
+ */
+export const PUBLIC_TRANSACTION_KEYS = [
+  "id",
+  "kind",
+  "operation",
+  "symbol",
+  "name",
+  "logoUrl",
+  "date",
+  "shares",
+  "price",
+  "fee",
+  "sum",
+  "profitPct",
+  "profitUsd",
+  "sequence",
+  "legacyAnomaly",
+] as const;
+
+export const PUBLIC_HOLDING_KEYS = [
+  "id",
+  "symbol",
+  "name",
+  "logoUrl",
+  "shares",
+  "avgPrice",
+  "costBasis",
+  "currentValue",
+  "marketPrice",
+] as const;
+
+export type PublicAssetKind = "crypto" | "etf";
+
+function pickPublicAssetKind(v: unknown): PublicAssetKind | undefined {
+  return v === "crypto" || v === "etf" ? v : undefined;
+}
+
+/** Allowlisted copy of a ledger row; `portfolioId` is replaced by a listing-scoped id. */
+export function pickPublicTransaction(
+  t: PortfolioTransaction,
+  portfolioId: string,
+  assetKind?: unknown,
+): PortfolioTransaction & { assetKind?: PublicAssetKind } {
+  const out: Record<string, unknown> = {};
+  for (const k of PUBLIC_TRANSACTION_KEYS) {
+    if (t[k] !== undefined) out[k] = t[k];
+  }
+  if (typeof out.logoUrl !== "string") out.logoUrl = null;
+  out.portfolioId = portfolioId;
+  const kind = pickPublicAssetKind(assetKind);
+  if (kind) out.assetKind = kind;
+  return out as PortfolioTransaction & { assetKind?: PublicAssetKind };
+}
+
+export function pickPublicHolding(
+  h: PortfolioHolding,
+  assetKind?: unknown,
+): PortfolioHolding & { assetKind?: PublicAssetKind } {
+  const out: Record<string, unknown> = {};
+  for (const k of PUBLIC_HOLDING_KEYS) {
+    if (h[k] !== undefined) out[k] = h[k];
+  }
+  if (typeof out.logoUrl !== "string") out.logoUrl = null;
+  const kind = pickPublicAssetKind(assetKind);
+  if (kind) out.assetKind = kind;
+  return out as PortfolioHolding & { assetKind?: PublicAssetKind };
+}
+
+/** Owner portfolio ids → `p0`, `p1`, … (combined sources stay distinct, ids never leave). */
+function pseudonymizePortfolioIds(rows: PortfolioTransaction[]): PortfolioTransaction[] {
+  const ids = new Map<string, string>();
+  return rows.map((t) => {
+    let pid = ids.get(t.portfolioId);
+    if (!pid) {
+      pid = `p${ids.size}`;
+      ids.set(t.portfolioId, pid);
+    }
+    return pickPublicTransaction(t, pid, (t as { assetKind?: unknown }).assetKind);
+  });
+}
+
+/** Over the cap, drop the oldest rows (not the newest); kept rows keep their relative order. */
+export function capSnapshotTransactions<T extends { date: string }>(rows: T[]): T[] {
+  if (rows.length <= MAX_SNAPSHOT_TRANSACTIONS) return rows;
+  const keep = new Set(
+    [...rows].sort((a, b) => b.date.localeCompare(a.date)).slice(0, MAX_SNAPSHOT_TRANSACTIONS),
+  );
+  return rows.filter((r) => keep.has(r));
+}
+
 export function buildPublicListingSnapshot(
   holdings: PortfolioHolding[],
   transactions: PortfolioTransaction[],
 ): PublicPortfolioListingSnapshot | undefined {
   if (holdings.length === 0 && transactions.length === 0) return undefined;
   return {
-    holdings: holdings.slice(0, MAX_SNAPSHOT_HOLDINGS),
-    transactions: transactions.slice(0, MAX_SNAPSHOT_TRANSACTIONS),
+    holdings: holdings.slice(0, MAX_SNAPSHOT_HOLDINGS).map((h) => pickPublicHolding(h)),
+    transactions: pseudonymizePortfolioIds(capSnapshotTransactions(transactions)),
   };
 }
 
+/** Persisted copy (`PUT /api/portfolios/listings`): allowlisted fields only. */
 export function sanitizePublicListingSnapshot(input: unknown): PublicPortfolioListingSnapshot | undefined {
   if (!input || typeof input !== "object") return undefined;
   const o = input as { holdings?: unknown; transactions?: unknown };
-  const holdings = Array.isArray(o.holdings) ? o.holdings.filter(isHoldingRow).slice(0, MAX_SNAPSHOT_HOLDINGS) : [];
+  const holdings = Array.isArray(o.holdings) ?
+      o.holdings
+        .filter(isHoldingRow)
+        .slice(0, MAX_SNAPSHOT_HOLDINGS)
+        .map((h) => pickPublicHolding(h, (h as { assetKind?: unknown }).assetKind))
+    : [];
   const transactions = Array.isArray(o.transactions) ?
-      o.transactions.filter(isTransactionRow).slice(0, MAX_SNAPSHOT_TRANSACTIONS)
+      pseudonymizePortfolioIds(capSnapshotTransactions(o.transactions.filter(isTransactionRow)))
     : [];
   if (holdings.length === 0 && transactions.length === 0) return undefined;
   return { holdings, transactions };
