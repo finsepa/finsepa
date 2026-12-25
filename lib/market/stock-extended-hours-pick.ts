@@ -99,7 +99,10 @@ export function usExtendedHoursStampSession(sec: number): "pre" | "post" | "over
   }
   if (!isUsEquityTradingDayYmd(ymd)) return null;
   if (dayMinutes < 9 * 60 + 30) return "pre";
-  if (dayMinutes <= usEquityRegularCloseDayMinutes(ymd)) return null;
+  const closeMinutes = usEquityRegularCloseDayMinutes(ymd);
+  if (dayMinutes <= closeMinutes) return null;
+  // Early close: vendors still stamp the official close report at the standard 16:00:00 bell.
+  if (closeMinutes < 16 * 60 && whole === usSessionWallClockUnix(ymd, 16, 0, STOCK_DISPLAY_TZ)) return null;
   if (dayMinutes < usEquityPostEndDayMinutes(ymd)) return "post";
   return null;
 }

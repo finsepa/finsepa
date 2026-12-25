@@ -16,6 +16,7 @@ import {
 import type { EodhdUsQuoteDelayedRow } from "@/lib/market/eodhd-us-quote-delayed";
 import type { StockExtendedHoursHeader } from "@/lib/market/stock-extended-hours-header-types";
 import type { StockPerformance } from "@/lib/market/stock-performance-types";
+import type { Tiingo1mBar } from "@/lib/market/tiingo-http";
 
 /** Unix sec for a December 2026 America/New_York wall time (EST = UTC-5). */
 function ny(ymd: string, hour: number, minute: number, second = 0): number {
@@ -151,7 +152,9 @@ const fixtures: {
   eodhd: EodhdUsQuoteDelayedRow | null;
   massive: MassiveFixture | null;
   useMassive: boolean;
-} = { tiingo: null, eodhd: null, massive: null, useMassive: false };
+  bars: Tiingo1mBar[];
+  barsCalls: number;
+} = { tiingo: null, eodhd: null, massive: null, useMassive: false, bars: [], barsCalls: 0 };
 
 const moduleUrl = (rel: string) => pathToFileURL(path.resolve(rel)).href;
 
@@ -165,6 +168,14 @@ before(async () => {
   }) as typeof fetch;
   mock.module(moduleUrl("lib/market/tiingo-us-stock-snapshot.ts"), {
     namedExports: { fetchTiingoUsStockLiveQuote: async () => fixtures.tiingo },
+  });
+  mock.module(moduleUrl("lib/market/tiingo-http.ts"), {
+    namedExports: {
+      fetchTiingo1mBars: async () => {
+        fixtures.barsCalls += 1;
+        return { bars: fixtures.bars, stale: false };
+      },
+    },
   });
   mock.module(moduleUrl("lib/market/eodhd-us-quote-delayed.ts"), {
     namedExports: { fetchEodhdUsQuoteDelayed: async () => fixtures.eodhd },
@@ -209,9 +220,11 @@ async function header(
   tiingo: TiingoFixture | null,
   sessionCloseUsd: number | null = 100,
   eodhd: EodhdUsQuoteDelayedRow | null = null,
-  opts: { performance?: StockPerformance | null; massive?: MassiveFixture | null } = {},
+  opts: { performance?: StockPerformance | null; massive?: MassiveFixture | null; bars?: Tiingo1mBar[] } = {},
 ): Promise<StockExtendedHoursHeader> {
   fixtures.tiingo = tiingo;
+  fixtures.bars = opts.bars ?? [];
+  fixtures.barsCalls = 0;
   fixtures.eodhd = eodhd;
   fixtures.massive = opts.massive ?? null;
   fixtures.useMassive = opts.massive != null;
@@ -232,6 +245,17 @@ const tiingoAt = (quotedAtSec: number, price = 101): TiingoFixture => ({
   quotedAtSec,
   stale: false,
 });
+/** Tiingo 1m bar with trades in that minute (the trade source; snapshot `tngoLast` is a reference). */
+const bar = (time: number, close = 101, volume = 25): Tiingo1mBar => ({
+  time,
+  open: close,
+  high: close,
+  low: close,
+  close,
+  volume,
+});
+/** Snapshot reference + matching trade bar at the same minute. */
+const tiingoTrade = (sec: number, price = 101) => ({ tiingo: tiingoAt(sec, price), bars: [bar(sec, price)] });
 
 describe("buildStockExtendedHoursHeaderQuote — Dec 24 early close", () => {
   for (const [h, m, label] of [
@@ -240,7 +264,8 @@ describe("buildStockExtendedHoursHeaderQuote — Dec 24 early close", () => {
     [15, 15, "3:15 PM"],
   ] as const) {
     it(`post print ${label} is live with a 1:00 PM close`, async () => {
-      const out = await header(at(EARLY, 16, 30), tiingoAt(ny(EARLY, h, m)));
+      const t = tiingoTrade(ny(EARLY, h, m));
+      const out = await header(at(EARLY, 16, 30), t.tiingo, 100, null, { bars: t.bars });
       assert.equal(out.session, "post");
       assert.equal(out.hasLiveExtendedPrint, true);
       assert.equal(out.closePrice, 100);
@@ -258,8 +283,13 @@ describe("buildStockExtendedHoursHeaderQuote — Dec 24 early close", () => {
   });
 
   it("a 14:15 Tiingo after-hours print is never used as the cash close", async () => {
-    const out = await header(at(EARLY, 14, 20), tiingoAt(ny(EARLY, 14, 15), 101), null);
-    assert.notEqual(out.closePrice, 101);
+    const t = tiingoTrade(ny(EARLY, 14, 15), 101);
+    fixtures.tiingo = t.tiingo;
+    fixtures.eodhd = null;
+    fixtures.bars = t.bars;
+    const out = await buildStockExtendedHoursHeaderQuote("AAPL", null, US_META, at(EARLY, 14, 20), null);
+    // No trustworthy close known → no payload rather than the AH price (or prior) as "At close".
+    assert.ok(out == null || out.closePrice !== 101);
   });
 
   it("regular-session and stale prior-day prints are rejected", async () => {
@@ -291,18 +321,23 @@ describe("buildStockExtendedHoursHeaderQuote — Dec 24 early close", () => {
   });
 
   it("closed gap after 17:00: last late-session print stays, gap stamps hide", async () => {
-    const late = await header(at(EARLY, 18, 0), tiingoAt(ny(EARLY, 16, 59)));
+    const late = await header(at(EARLY, 18, 0), tiingoAt(ny(EARLY, 16, 59)), 100, null, {
+      bars: [bar(ny(EARLY, 16, 59))],
+    });
     assert.equal(late.session, "post");
     assert.equal(late.hasLiveExtendedPrint, true);
     assert.equal(late.extendedTimestampLabel, "After-hours: Dec 24, 2026, 4:59 PM EST");
-    const gap = await header(at(EARLY, 18, 0), tiingoAt(ny(EARLY, 17, 30)));
+    const gap = await header(at(EARLY, 18, 0), tiingoAt(ny(EARLY, 17, 30)), 100, null, {
+      bars: [bar(ny(EARLY, 17, 0)), bar(ny(EARLY, 17, 30))],
+    });
     assert.equal(gap.hasLiveExtendedPrint, false);
   });
 });
 
 describe("buildStockExtendedHoursHeaderQuote — holiday rollover", () => {
   it("Christmas day keeps the Dec 24 after-hours print and 1:00 PM close", async () => {
-    const out = await header(at(HOLIDAY, 11, 0), tiingoAt(ny(EARLY, 16, 30)));
+    const t = tiingoTrade(ny(EARLY, 16, 30));
+    const out = await header(at(HOLIDAY, 11, 0), t.tiingo, 100, null, { bars: t.bars });
     assert.equal(out.session, "post");
     assert.equal(out.hasLiveExtendedPrint, true);
     assert.equal(out.closeTimestampLabel, "At close: Dec 24, 2026, 1:00 PM EST");
@@ -310,18 +345,21 @@ describe("buildStockExtendedHoursHeaderQuote — holiday rollover", () => {
   });
 
   it("Monday pre-market anchors on the Dec 24 close and rejects the stale AH print", async () => {
-    const pre = await header(at(NEXT, 6, 0), tiingoAt(ny(NEXT, 5, 55), 102));
+    const t = tiingoTrade(ny(NEXT, 5, 55), 102);
+    const pre = await header(at(NEXT, 6, 0), t.tiingo, 100, null, { bars: t.bars });
     assert.equal(pre.session, "pre");
     assert.equal(pre.hasLiveExtendedPrint, true);
     assert.equal(pre.closeTimestampLabel, "At close: Dec 24, 2026, 1:00 PM EST");
-    const stale = await header(at(NEXT, 6, 0), tiingoAt(ny(EARLY, 16, 30), 101));
+    const staleTrade = tiingoTrade(ny(EARLY, 16, 30), 101);
+    const stale = await header(at(NEXT, 6, 0), staleTrade.tiingo, 100, null, { bars: staleTrade.bars });
     assert.equal(stale.hasLiveExtendedPrint, false);
   });
 });
 
 describe("buildStockExtendedHoursHeaderQuote — normal day", () => {
   it("16:20 post print is live with a 4:00 PM close", async () => {
-    const out = await header(at(NORMAL, 16, 30), tiingoAt(ny(NORMAL, 16, 20)));
+    const t = tiingoTrade(ny(NORMAL, 16, 20));
+    const out = await header(at(NORMAL, 16, 30), t.tiingo, 100, null, { bars: t.bars });
     assert.equal(out.session, "post");
     assert.equal(out.hasLiveExtendedPrint, true);
     assert.equal(out.closeTimestampLabel, "At close: Dec 23, 2026, 4:00 PM EST");
@@ -338,7 +376,8 @@ describe("buildStockExtendedHoursHeaderQuote — normal day", () => {
   });
 
   it("20:30 overnight print is live (next morning trades)", async () => {
-    const out = await header(at(NORMAL, 21, 0), tiingoAt(ny(NORMAL, 20, 30)));
+    const t = tiingoTrade(ny(NORMAL, 20, 30));
+    const out = await header(at(NORMAL, 21, 0), t.tiingo, 100, null, { bars: t.bars });
     assert.equal(out.session, "overnight");
     assert.equal(out.hasLiveExtendedPrint, true);
     assert.equal(out.closeTimestampLabel, "At close: Dec 23, 2026, 4:00 PM EST");
@@ -562,8 +601,9 @@ describe("pre-market: no stale / untimed data becomes a fresh pre quote", () => 
     assert.notEqual(out.extendedTimeUnix, NOW_SEC);
   });
 
-  it("Tiingo real 05:55 pre print is used with its own stamp", async () => {
-    const out = await header(PRE_NOW, tiingoAt(ny(NEXT, 5, 55), 142.4), null, null, { performance: NVDA_PERF });
+  it("Tiingo real 05:55 pre trade bar is used with its own stamp", async () => {
+    const t = tiingoTrade(ny(NEXT, 5, 55), 142.4);
+    const out = await header(PRE_NOW, t.tiingo, null, null, { performance: NVDA_PERF, bars: t.bars });
     assert.equal(out.session, "pre");
     assert.equal(out.hasLiveExtendedPrint, true);
     assert.equal(out.extendedTimeUnix, ny(NEXT, 5, 55));
@@ -577,5 +617,171 @@ describe("pre-market: no stale / untimed data becomes a fresh pre quote", () => 
     assert.equal(out.hasLiveExtendedPrint, true);
     assert.equal(out.extendedTimeUnix, ny(NORMAL, 6, 45));
     assert.equal(out.closeTimestampLabel, "At close: Dec 22, 2026, 4:00 PM EST");
+  });
+});
+
+/** SPGI Tiingo snapshot read back 2026-12-25: tngoLast == lqRefPrice (book reference), not a trade. */
+const SPGI_TIINGO: TiingoFixture = {
+  price: 470.245,
+  previousClose: 470.15,
+  quotedAtSec: ny(EARLY, 16, 55, 31),
+  stale: false,
+};
+const SPGI_PERF = perf(470.15, EARLY, 0.4);
+
+describe("extended print only from timestamped trades (all symbols)", () => {
+  it("Tiingo snapshot reference price alone is never an after-hours print", async () => {
+    const out = await header(at(HOLIDAY, 1, 36), SPGI_TIINGO, null, null, { performance: SPGI_PERF });
+    assert.equal(out.hasLiveExtendedPrint, false);
+    assert.notEqual(out.extendedPrice, 470.245);
+    assert.equal(out.closePrice, 470.15);
+  });
+
+  it("EODHD consolidated AH trade wins over the Tiingo reference; bars not fetched", async () => {
+    const row: EodhdUsQuoteDelayedRow = {
+      ethPrice: 470.3,
+      ethTime: ny(EARLY, 16, 41, 12) * 1000,
+      lastTradePrice: 470.3,
+      lastTradeTime: ny(EARLY, 16, 41, 12) * 1000,
+      previousClosePrice: 470.15,
+    };
+    const out = await header(at(HOLIDAY, 1, 36), SPGI_TIINGO, null, row, {
+      performance: SPGI_PERF,
+      bars: [bar(ny(EARLY, 16, 50), 470.2)],
+    });
+    assert.equal(out.hasLiveExtendedPrint, true);
+    assert.equal(out.extendedPrice, 470.3);
+    assert.equal(out.extendedTimeUnix, ny(EARLY, 16, 41, 12));
+    assert.equal(fixtures.barsCalls, 0);
+  });
+
+  it("fallback: EODHD has no valid AH trade → newest Tiingo trade bar with its minute stamp", async () => {
+    const row: EodhdUsQuoteDelayedRow = {
+      lastTradePrice: 470.15,
+      lastTradeTime: ny(EARLY, 13, 0) * 1000, // bell print
+      previousClosePrice: 470.15,
+    };
+    const out = await header(at(HOLIDAY, 1, 36), SPGI_TIINGO, null, row, {
+      performance: SPGI_PERF,
+      bars: [
+        bar(ny(EARLY, 12, 59), 470.1),
+        bar(ny(EARLY, 13, 0), 470.15, 900), // bell minute
+        bar(ny(EARLY, 16, 54), 470.28),
+        bar(ny(EARLY, 16, 55), 470.24, 0), // quote-only minute, no trades
+        bar(ny(EARLY, 17, 0), 470.5), // closed gap after 17:00
+      ],
+    });
+    assert.equal(fixtures.barsCalls, 1);
+    assert.equal(out.session, "post");
+    assert.equal(out.hasLiveExtendedPrint, true);
+    assert.equal(out.extendedPrice, 470.28);
+    assert.equal(out.extendedTimeUnix, ny(EARLY, 16, 54));
+    assert.equal(out.closePrice, 470.15);
+    assert.equal(out.closeTimestampLabel, "At close: Dec 24, 2026, 1:00 PM EST");
+  });
+
+  it("no trade anywhere (no EODHD row, only regular / stale bars) → close-only, no fabricated time", async () => {
+    const out = await header(at(HOLIDAY, 1, 36), SPGI_TIINGO, null, null, {
+      performance: SPGI_PERF,
+      bars: [bar(ny(EARLY, 12, 30), 470), bar(ny(NORMAL, 17, 0), 468)],
+    });
+    assert.equal(out.hasLiveExtendedPrint, false);
+    assert.equal(out.extendedTimeUnix, EARLY_CLOSE);
+  });
+
+  it("pre-market fallback bar must be today's pre session", async () => {
+    const t = tiingoAt(ny(NEXT, 5, 55), 471);
+    const stale = await header(at(NEXT, 6, 0), t, null, null, {
+      performance: SPGI_PERF,
+      bars: [bar(ny(EARLY, 16, 54), 470.28)],
+    });
+    assert.equal(stale.hasLiveExtendedPrint, false);
+    const fresh = await header(at(NEXT, 6, 0), t, null, null, {
+      performance: SPGI_PERF,
+      bars: [bar(ny(EARLY, 16, 54), 470.28), bar(ny(NEXT, 5, 52), 471.1)],
+    });
+    assert.equal(fresh.session, "pre");
+    assert.equal(fresh.hasLiveExtendedPrint, true);
+    assert.equal(fresh.extendedPrice, 471.1);
+    assert.equal(fresh.extendedTimeUnix, ny(NEXT, 5, 52));
+  });
+
+  it("official EOD close beats Tiingo's bell-minute reference (ACMR 36.59 vs 36.64)", async () => {
+    const row: EodhdUsQuoteDelayedRow = {
+      ethPrice: 36.7,
+      ethTime: ny(EARLY, 15, 10) * 1000,
+      previousClosePrice: 36.59,
+    };
+    const out = await header(
+      at(HOLIDAY, 1, 36),
+      { price: 36.64, previousClose: 36.59, quotedAtSec: ny(EARLY, 13, 0) + 0.72, stale: false },
+      null,
+      row,
+      { performance: perf(36.59, EARLY, 1.2) },
+    );
+    assert.equal(out.closePrice, 36.59);
+    assert.equal(out.extendedPrice, 36.7);
+  });
+
+  it("regular session → no extended-hours payload", async () => {
+    fixtures.tiingo = tiingoAt(ny(NORMAL, 11, 0));
+    fixtures.eodhd = null;
+    fixtures.bars = [bar(ny(NORMAL, 10, 59))];
+    const out = await buildStockExtendedHoursHeaderQuote("AAPL", null, US_META, at(NORMAL, 11, 0), 100);
+    assert.equal(out, null);
+  });
+
+  it("early-close afternoon (13:30) is after-hours, not regular", async () => {
+    const t = tiingoTrade(ny(EARLY, 13, 25), 101);
+    const out = await header(at(EARLY, 13, 30), t.tiingo, 100, null, { bars: t.bars });
+    assert.equal(out.session, "post");
+    assert.equal(out.hasLiveExtendedPrint, true);
+    assert.equal(out.extendedTimeUnix, ny(EARLY, 13, 25));
+  });
+});
+
+describe("session-boundary close reports are not after-hours trades", () => {
+  it("early close: exact 16:00:00 standard-bell second is a marker; 16:00:01 is a trade", () => {
+    assert.equal(usExtendedHoursStampSession(ny(EARLY, 16, 0) + 0.001), null);
+    assert.equal(usExtendedHoursStampSession(ny(EARLY, 16, 0, 1)), "post");
+    assert.equal(usExtendedHoursStampSession(ny(EARLY, 15, 59, 59)), "post");
+  });
+
+  it("SPGI real row: lastTrade 470.15 @16:00:00.001 (close report) loses to eth 470.9541 @15:14:38", async () => {
+    const row: EodhdUsQuoteDelayedRow = {
+      lastTradePrice: 470.15,
+      lastTradeTime: 1798146000001,
+      ethPrice: 470.9541,
+      ethTime: 1798143278236,
+      bidPrice: 470.25,
+      bidTime: ny(EARLY, 14, 12, 53) * 1000,
+      askPrice: 471,
+      askTime: ny(EARLY, 14, 38, 56) * 1000,
+      timestamp: 1798146000,
+    };
+    const out = await header(at(HOLIDAY, 2, 5), SPGI_TIINGO, null, row, { performance: SPGI_PERF });
+    assert.equal(out.hasLiveExtendedPrint, true);
+    assert.equal(out.extendedPrice, 470.9541);
+    assert.equal(out.extendedTimeUnix, Math.floor(1798143278236 / 1000));
+    assert.equal(out.closePrice, 470.15);
+  });
+
+  it("SPY real row: lastTrade @17:00:00.2 (session-end report) loses to eth @16:59:55", async () => {
+    const row: EodhdUsQuoteDelayedRow = {
+      lastTradePrice: 740.23,
+      lastTradeTime: 1798149600202,
+      ethPrice: 739.8415,
+      ethTime: 1798149595279,
+      timestamp: 1798149600,
+    };
+    const out = await header(at(HOLIDAY, 2, 5), null, null, row, { performance: perf(740.23, EARLY, 0.5) });
+    assert.equal(out.extendedPrice, 739.8415);
+    assert.equal(out.extendedTimeUnix, Math.floor(1798149595279 / 1000));
+  });
+
+  it("normal day: 16:00:00 is still the bell, not a marker-specific case", () => {
+    assert.equal(usExtendedHoursStampSession(ny(NORMAL, 16, 0)), null);
+    assert.equal(usExtendedHoursStampSession(ny(NORMAL, 16, 0, 30)), null); // bell minute
+    assert.equal(usExtendedHoursStampSession(ny(NORMAL, 16, 1)), "post");
   });
 });

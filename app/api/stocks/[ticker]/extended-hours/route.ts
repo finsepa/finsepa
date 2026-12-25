@@ -3,7 +3,10 @@ import { NextResponse } from "next/server";
 import { CACHE_CONTROL_PRIVATE_HOT } from "@/lib/data/cache-policy";
 import { resolveAuthUserFromRequest } from "@/lib/auth/resolve-auth-user";
 import { getStockExtendedHoursQuoteForApi } from "@/lib/market/stock-extended-hours-header";
+import { resolveExtendedHoursListingMeta } from "@/lib/market/stock-extended-hours-listing";
 import { isUsListedStockHeaderMeta } from "@/lib/market/stock-header-meta";
+import { getStockHeaderIdentityForTicker } from "@/lib/market/stock-header-meta-server";
+import { resolveStockDataTicker } from "@/lib/market/stock-feel-test-aliases";
 
 type Ctx = { params: Promise<{ ticker: string }> };
 
@@ -21,11 +24,12 @@ export async function GET(request: Request, { params }: Ctx) {
   }
 
   const url = new URL(request.url);
-  const meta = {
-    exchange: url.searchParams.get("exchange"),
-    countryIso: url.searchParams.get("country"),
-  };
-  if (!isUsListedStockHeaderMeta(meta)) {
+  const meta = await resolveExtendedHoursListingMeta(
+    resolveStockDataTicker(routeTicker),
+    { exchange: url.searchParams.get("exchange"), countryIso: url.searchParams.get("country") },
+    getStockHeaderIdentityForTicker,
+  );
+  if (!meta || !isUsListedStockHeaderMeta(meta)) {
     return NextResponse.json(
       { ticker: routeTicker, quote: null },
       { headers: { "Cache-Control": CACHE_CONTROL_PRIVATE_HOT } },

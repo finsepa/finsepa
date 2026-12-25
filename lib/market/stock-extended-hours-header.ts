@@ -12,6 +12,7 @@ import {
 import { fetchMassiveUsStockLiveQuote } from "@/lib/market/massive-us-stock-snapshot";
 import { usesMassiveLiveStockSpot } from "@/lib/market/massive-live-tickers";
 import { usesTiingoLiveStockSpot } from "@/lib/market/tiingo-live-tickers";
+import { fetchTiingo1mBars, type Tiingo1mBar } from "@/lib/market/tiingo-http";
 import { fetchTiingoUsStockLiveQuote } from "@/lib/market/tiingo-us-stock-snapshot";
 import {
   getLiveEquityExtendedHoursQuote,
@@ -272,7 +273,6 @@ async function resolveAllowlistExtendedHoursLive(
 
   const tipProvider = resolveLiveTipProvider(sym);
   const wantMassive = usesMassiveLiveStockSpot(sym) || (usesYahooLiveStockSpot(sym) && tipProvider === "massive");
-  const wantTiingo = usesTiingoLiveStockSpot(sym) || tipProvider === "tiingo";
   const wantYahoo = usesYahooLiveStockSpot(sym) || tipProvider === "yahoo";
   const regularCloseSec = lastUsRegularSessionCloseUnix(now, STOCK_DISPLAY_TZ);
   /**
@@ -297,20 +297,6 @@ async function resolveAllowlistExtendedHoursLive(
     };
   };
 
-  const tryTiingo = async (): Promise<TipExtendedLive | null> => {
-    if (!wantTiingo) return null;
-    const q = await fetchTiingoUsStockLiveQuote(dataTicker);
-    const session = q ? tipSession(q) : null;
-    if (!q || !session) return null;
-    return {
-      price: q.price,
-      timeSec: q.quotedAtSec,
-      session,
-      regularMarketPrice: null,
-      previousClose: q.previousClose,
-    };
-  };
-
   const tryYahoo = async (): Promise<TipExtendedLive | null> => {
     if (!wantYahoo || !usesYahooLiveStockSpot(sym)) return null;
     const q = await getLiveEquityExtendedHoursQuote(dataTicker, now);
@@ -326,7 +312,9 @@ async function resolveAllowlistExtendedHoursLive(
   };
 
   const runners: Record<ExtTipProvider, () => Promise<TipExtendedLive | null>> = {
-    tiingo: tryTiingo,
+    // Tiingo snapshot `tngoLast` is a book-derived reference (`lqRefPrice`), not a trade —
+    // never an extended print. Tiingo trades come from 1m bars (see `resolveTiingoBarsExtendedLive`).
+    tiingo: async () => null,
     massive: tryMassive,
     yahoo: tryYahoo,
   };
@@ -336,6 +324,34 @@ async function resolveAllowlistExtendedHoursLive(
     if (live) return live;
   }
 
+  return null;
+}
+
+/**
+ * Fallback when EODHD has no valid extended trade: newest Tiingo 1m bar with volume inside a
+ * calendar-valid extended window. Stamp is the bar minute (trades happened in that minute).
+ * Shares the 5-day soft bars cache with the 1D chart / tip paths.
+ */
+async function resolveTiingoBarsExtendedLive(
+  dataTicker: string,
+  regularCloseSec: number,
+  now: Date,
+): Promise<{ price: number; timeSec: number; session: ExtSession } | null> {
+  const wall = getUsEquityMarketSession(now);
+  let bars: Tiingo1mBar[];
+  try {
+    ({ bars } = await fetchTiingo1mBars(dataTicker, { rangeDays: 5 }));
+  } catch {
+    return null;
+  }
+  for (let i = bars.length - 1; i >= 0; i--) {
+    const bar = bars[i]!;
+    if (bar.time <= regularCloseSec) break;
+    const price = positiveUsd(bar.close);
+    if (price == null || !(typeof bar.volume === "number" && bar.volume > 0)) continue;
+    const session = extendedStampSessionForWall(bar.time, wall, regularCloseSec, now);
+    if (session) return { price, timeSec: bar.time, session };
+  }
   return null;
 }
 
@@ -407,9 +423,9 @@ function assembleExtendedHoursHeader(args: {
  * Dual-column header quote outside US regular session (regular close + live extended).
  * Returns null during regular session or non-US listings.
  *
- * Close / prior prefer Tiingo when tip provider is tiingo (cash close + prevClose).
- * Extended print may still come from EODHD eth when Tiingo freezes at the close or stamps
- * its end-of-session snapshot (17:00:00 / 20:00:00).
+ * Close prefers the official EOD bar of the calendar close session; Tiingo's reference price is
+ * a fallback. Extended print only from timestamped trades: Massive / Yahoo tips, EODHD
+ * eth / lastTrade, then Tiingo 1m bars when EODHD has no valid trade.
  */
 export async function buildStockExtendedHoursHeaderQuote(
   ticker: string,
@@ -477,8 +493,8 @@ export async function buildStockExtendedHoursHeaderQuote(
           tiingoClose ??
           positiveUsd(performance?.price) ??
           tip.regularMarketPrice
-        : tiingoClose ??
-          perfSessionClose ??
+        : perfSessionClose ??
+          tiingoClose ??
           (positiveUsd(sessionCloseUsd) != null &&
           prior != null &&
           Math.abs(sessionCloseUsd! - prior) > 0.0001
@@ -500,27 +516,27 @@ export async function buildStockExtendedHoursHeaderQuote(
   }
 
   const row = await fetchEodhdUsQuoteDelayed(dataTicker);
-  const live = row ? resolveExtendedHoursLiveQuote(row, calendarCloseTs, now) : null;
+  const live =
+    (row ? resolveExtendedHoursLiveQuote(row, calendarCloseTs, now) : null) ??
+    (preferTiingo ? await resolveTiingoBarsExtendedLive(dataTicker, calendarCloseTs, now) : null);
 
   if (live) {
     const extendedPrice = live.price;
     // Overnight EODHD `previousClosePrice` is today's cash close — not the prior day.
     // Prefer Tiingo prevClose for the left-column day %.
     const priorForDay = tiingoPrior;
-    const eodhdPrevious = positiveUsd(row!.previousClosePrice);
+    const eodhdPrevious = row ? positiveUsd(row.previousClosePrice) : null;
 
     const closePrice =
       wallSession === "pre"
-        ? resolvePriorSessionCloseUsd(performance, row!, sessionCloseUsd)
-        : tiingoClose ??
-          perfSessionClose ??
-          resolveRegularSessionCloseUsd(
-            row!,
-            extendedPrice,
-            performance,
-            sessionCloseUsd,
-            priorForDay,
-          );
+        ? row
+          ? resolvePriorSessionCloseUsd(performance, row, sessionCloseUsd)
+          : positiveUsd(sessionCloseUsd) ?? tiingoClose ?? positiveUsd(performance?.price)
+        : perfSessionClose ??
+          tiingoClose ??
+          (row
+            ? resolveRegularSessionCloseUsd(row, extendedPrice, performance, sessionCloseUsd, priorForDay)
+            : positiveUsd(sessionCloseUsd) ?? positiveUsd(performance?.price));
     if (closePrice != null) {
       // Day-P/L prior: Tiingo first. Never use EODHD previousClose overnight when it matches
       // the cash close we just resolved (that field rolled forward).
@@ -549,7 +565,7 @@ export async function buildStockExtendedHoursHeaderQuote(
   const closeOnly =
     (wallSession === "pre"
       ? positiveUsd(sessionCloseUsd) ?? tiingoClose ?? positiveUsd(performance?.price)
-      : tiingoClose ?? positiveUsd(sessionCloseUsd) ?? positiveUsd(performance?.price)) ?? null;
+      : perfSessionClose ?? tiingoClose ?? positiveUsd(sessionCloseUsd) ?? positiveUsd(performance?.price)) ?? null;
   const priorOnly = tiingoPrior;
   if (closeOnly == null) return null;
   const session: "pre" | "post" | "overnight" =
